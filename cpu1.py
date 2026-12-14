@@ -4,7 +4,9 @@ from hashlib import sha256
 from pathlib import Path
 from struct import pack_into, unpack_from
 
-UPDATER = "4c4e21fe3e41b49d8acfb83e0344741928328c0a1bc876e5db6665b52b8723c8"
+# GuliKit updater EXEs whose container this reads. The gyro patch is built on V1.18 only.
+UPDATERS = {"4c4e21fe3e41b49d8acfb83e0344741928328c0a1bc876e5db6665b52b8723c8": "V1.18",
+            "18e3875f5ce99c05ac665bfd6696e888bb43bd9119b5499a0699b7c257fd618e": "V1.19"}
 CODE = "b0ffbbf693f380370172ea34edc4e04d0ddbe869c2ff4e75019d3be05bd0cfaa"
 BLOCK = 512
 
@@ -52,13 +54,15 @@ def check(fot):
     for at, start, stop in ((0xfe, 0, 0xfe), (0x88, 0x200, 0x58200)):
         if crc_hqx(fot[start:stop], 0xffff) != unpack_from("<H", fot, at)[0]:
             raise ValueError(f"FOT checksum at {at:#x}")
-    return section(fot, 0x200, b"XCOD", 0x44200), section(fot, 0x44a00, b"XRES", 0x13200)
+    _, header, length, _, _ = unpack_from("<4sIIHH", fot, 0x200)
+    xres = 0x200 + header + length  # V1.18 0x44a00, V1.19 0x44c00
+    return section(fot, 0x200, b"XCOD", length), section(fot, xres, b"XRES", 0x13200)
 
 
 def container(path):
     pe = Path(path).read_bytes()
-    if sha256(pe).hexdigest() != UPDATER:
-        raise ValueError("expected the pinned V1.18 updater")
+    if sha256(pe).hexdigest() not in UPDATERS:
+        raise ValueError("not a known GuliKit V1.18/V1.19 updater")
     base = 0x1712f0
     size, = unpack_from("<I", pe, base - 12)
     return pe[base:base + size]
@@ -67,7 +71,7 @@ def container(path):
 def recover(path):
     code, resources = check(container(path))
     if sha256(code).hexdigest() != CODE:
-        raise ValueError("unexpected CPU1 code")
+        raise ValueError("unexpected CPU1 code: the gyro patch needs the V1.18 updater")
     return code, resources
 
 

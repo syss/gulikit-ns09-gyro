@@ -2,7 +2,7 @@
 
   python3 loader.py info                  read the installed image ID and version; writes nothing
   python3 loader.py build UPDATER OUT     gyro image: stock V1.18 with gyro.bin (make gyro.bin first)
-  python3 loader.py build UPDATER OUT --stock
+  python3 loader.py build UPDATER OUT --stock    GuliKit's own image, from the V1.18 or V1.19 updater
   python3 loader.py write IMAGE --yes     flash IMAGE (never tested on hardware)
 
 Upgrade mode: pad off, USB cable in, hold Set + A. The vendor commands need the SCSI
@@ -126,8 +126,7 @@ def main(argv):
         return info()
     if argv[:1] == ["build"] and len(argv) in (3, 4) and argv[3:] in ([], ["--stock"]):
         fot = container(argv[1])
-        code, _ = recover(argv[1])
-        image = fot if argv[3:] else encode(fot, patch(code))
+        image = fot if argv[3:] else encode(fot, patch(recover(argv[1])[0]))
         check(image)
         Path(argv[2]).write_bytes(image)
         return print(f"{argv[2]}: {len(image)} bytes, sha256 {sha256(image).hexdigest()}")

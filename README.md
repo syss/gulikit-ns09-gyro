@@ -19,7 +19,7 @@ Games only see gyro in Switch mode, through the normal Switch Pro protocol. In X
 
 ## Reproduce
 
-Use the [V1.18 CPU archive](https://gulikit.ru/download.html) as data. Extract the EXE; the check never runs it. Its SHA-256 must match `UPDATER` in `cpu1.py`. [GuliKit lists V1.19 separately](https://www.gulikit.com/newsinfo/593338.html). Neither its layout nor the installed version is established by the USB IDs.
+Use the [V1.18 CPU archive](https://gulikit.ru/download.html) as data. Extract the EXE; the check never runs it. Its SHA-256 must match the V1.18 entry of `UPDATERS` in `cpu1.py`. `loader.py build … --stock` also reads [GuliKit's V1.19 updater](https://www.gulikit.com/newsinfo/593338.html) (download behind an image CAPTCHA): same container layout and image ID, version 119, the code section 512 bytes longer. The gyro patch applies to V1.18 only.
 
 On Linux use Clang with RV32IMC and LLD, a C compiler, Make, Python 3.10+ and Unicorn 2.1.4. USB captures of a stock pad (`modes.jsonl`, `X.txt`, `A.txt`, `D.txt`) are optional and not included. Without them the check compares the USB IDs only. Run
 
