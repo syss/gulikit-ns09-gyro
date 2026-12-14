@@ -2,7 +2,7 @@
 
 Research into the controller's CPU1 firmware (V1.18) to give every mode gyro data, not only Switch mode.
 
-> **Status: emulator only.** No controller has run this code. The repository contains no GuliKit firmware and builds nothing that can be flashed. **Never flash `gyro.bin`**: it is a sparse test overlay with zero-filled gaps.
+> **Status: emulator only.** No controller has run this code. The repository contains no GuliKit firmware. `loader.py` builds a complete image from GuliKit's V1.18 updater and can write it from Linux, but it has never been run against a pad. **Never flash `gyro.bin`**: it is a sparse test overlay with zero-filled gaps.
 
 | Physical slot | Target | USB controls | Gyro |
 |---|---|---|---|
@@ -27,7 +27,7 @@ On Linux use Clang with RV32IMC and LLD, a C compiler, Make, Python 3.10+ and Un
 make -B check UPDATER=/path/to/V1.18.exe CAPTURES=/path/to/captures
 ```
 
-The check is offline. It builds a host decoder and a sparse instruction overlay. **Never flash gyro.bin.** It contains only the experiment with zero-filled gaps. No updater or installable firmware is generated.
+The check is offline. It builds a host decoder and a sparse instruction overlay. **Never flash gyro.bin.** It contains only the experiment with zero-filled gaps. The check also re-encodes the stock container byte for byte and decodes the gyro image with every CRC. If `CAPTURES` holds `loader-usbmon.txt`, a usbmon recording of GuliKit's updater, it compares `loader.py`'s command sequence with it.
 
 ## Firmware map
 
@@ -76,13 +76,36 @@ The helper serves motion only on loopback UDP port 26760. Select [DSU/Cemuhook](
 
 The tests use real USB descriptors and captures, synthetic internal frames, and known controls at the report builders. The Switch test covers its motion copy. It skips pairing and the full Switch gamepad handshake. Hardware reconfiguration, ROM memcpy, interrupts and bus timing are outside the emulation. The Linux simulation exercises the C decoder and a real loopback UDP exchange. A separate client built using [Dolphin’s protocol header](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPProto.h) validated slot discovery and gyro data. It skips actual USB access and the Dolphin application.
 
-Remaining checks include fresh X/A/D samples from the other chip, consistency during concurrent reads, descriptor caching and poll rates, Linux and Android USB access, Windows XInput binding on D, calibration, Bluetooth pairing and transport, and the firmware aim assist (settings + L/ZL), which may run on the other chip. The zero-filled space must be confirmed executable on the real device. Container integrity, firmware version matching and recovery to stock must be resolved before considering a hardware trial.
+Remaining checks include fresh X/A/D samples from the other chip, consistency during concurrent reads, descriptor caching and poll rates, Linux and Android USB access, Windows XInput binding on D, calibration, Bluetooth pairing and transport, and the firmware aim assist (settings + L/ZL), which may run on the other chip. The zero-filled space must be confirmed executable on the real device. The upgrade-mode loader is part of the CPU1 image (its `8087:1024` descriptor, serial and SCSI names sit in XCOD), so an image that does not boot also loses USB recovery. Nothing shows whether the chip has another way back.
 
 ## Updater notes
 
-Upgrade mode (controller off, USB connected, Set + A) turns the pad into a USB mass-storage loader: `8087:1024`, SCSI vendor "Gamepad", product "Updater", revision 1.00, zero capacity. GuliKit's updater (`UsbUpdateAppX`) and its embedded `DeviceUsb.dll` keep only drives whose `GetDriveType` is removable, open `\\.\X:`, check the storage vendor and product with `IOCTL_STORAGE_QUERY_PROPERTY`, then talk to the loader with `IOCTL_SCSI_PASS_THROUGH_DIRECT`. Before writing, it asks "upgrade from ver:X to ver:Y?", which shows the installed version.
+Upgrade mode (controller off, USB connected, Set + A) turns the pad into a USB mass-storage loader: `8087:1024`, SCSI vendor "Gamepad", product "Updater", revision 1.00, zero capacity. GuliKit's updater (`UsbUpdateAppX`) and its embedded `DeviceUsb.dll` keep only drives whose `GetDriveType` is removable, open `\\.\X:`, check the storage vendor and product with `IOCTL_STORAGE_QUERY_PROPERTY`, then talk to the loader with `IOCTL_SCSI_PASS_THROUGH_DIRECT`. It reads the installed image ID and version first. With the same version it only reports "up to date". Otherwise it asks "Do you want to upgrade from ver:X to ver:Y?" in a Yes/No box, also for a downgrade. Only **No** cancels. Yes and Enter (Yes is the default button) start the write at once. It takes about six seconds, then the pad restarts.
 
 Wine 11 does not work: its mount manager answers the storage query with made-up vendor data and does not forward SCSI pass-through for drive handles, so the updater reports "enter upgrade mode first". On Linux the loader appears as `/dev/sdX` and, with the `sg` module, `/dev/sgN`; the kernel only allows vendor SCSI commands on the `sg` node.
+
+## Loader protocol and `loader.py`
+
+Recorded with usbmon while GuliKit's updater ran in a Windows VM, and read from its code. Three vendor SCSI commands with 10-byte CDBs. Bytes 6 to 9 are leftover stack bytes in GuliKit's updater; `loader.py` sends the recorded ones.
+
+| Opcode | Direction | Meaning |
+|---|---|---|
+| `F1` | in, 20 bytes | Installed header bytes 0x70 to 0x83: image ID (16), version (u16, 118 = 1.18) |
+| `F0` | out, 512 bytes | Next block of the FOT container, sent unchanged from offset 0 to 0x59400 |
+| `F2` | in, 20 bytes | Status, byte 0 = error code; read after the first and after the last block |
+
+There is no read-back command, so the installed firmware cannot be saved first. Container checksums, all CRC-16/CCITT with initial value 0xffff: one per XCOD/XRES block (the mask seeds), header bytes 0 to 0xfd at 0xfe, the program area 0x200 to 0x581ff at 0x88, and the settings area at 0x84, 0x86 and 0x8a. The header is repeated at 0x58200.
+
+```sh
+make gyro.bin
+python3 loader.py build /path/to/V1.18.exe gyro.fot           # gyro image, version stays 1.18
+python3 loader.py build /path/to/V1.18.exe stock.fot --stock  # GuliKit's own image
+sudo modprobe sg        # then give yourself read/write on the pad's /dev/sgN
+python3 loader.py info  # upgrade mode: installed ID and version, writes nothing
+python3 loader.py write stock.fot --yes
+```
+
+`write` checks every CRC and the image ID before sending. The gyro image keeps version 1.18, so GuliKit's V1.18 updater calls it "up to date". Go back to stock with `loader.py write stock.fot --yes`.
 
 ## License
 

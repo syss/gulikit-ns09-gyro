@@ -15,8 +15,9 @@ from unicorn.riscv_const import (
     UC_RISCV_REG_SP as SP, UC_RISCV_REG_S0 as S0, UC_RISCV_REG_S2 as S2,
 )
 
-from cpu1 import recover
+from cpu1 import check, container, encode, patch, recover
 from linux_gyro import calibrated, serve
+from loader import commands
 
 BASE = 0x10000000
 # Physical selector, USB dispatch, Bluetooth selector, VID/PID, USB input length
@@ -30,15 +31,31 @@ EP0 = 0x11cd0
 BUFFER = 0x11c8c
 
 
-def experiment(code):
-    overlay = Path("gyro.bin").read_bytes()
-    assert 0x43e40 < len(overlay) <= 0x44000 and not any(code[0x43e40:0x44000])
-    patched = bytearray(code)
-    patched[0x747a:0x747e] = overlay[0x747a:0x747e]
-    patched[0xfa50:0xfa54] = overlay[0xfa50:0xfa54]
-    patched[0x15b94:0x15b98] = overlay[0x15b94:0x15b98]
-    patched[0x43e40:len(overlay)] = overlay[0x43e40:]
-    return bytes(patched)
+def check_image(path, code, modified, folder):
+    fot = container(path)
+    assert encode(fot, code) == fot
+    image = encode(fot, modified)
+    assert check(image)[0] == modified and image[0x70:0x84] == fot[0x70:0x84]
+    changed = sum(a != b for a, b in zip(image[:0x58400], fot[:0x58400]))
+    print(f"PASS stock container re-encodes byte-identical; gyro image decodes with every CRC, "
+          f"same ID and version, {changed} bytes differ.")
+    capture = folder / "loader-usbmon.txt"
+    if not capture.exists():
+        return
+    sent = []  # (CDB, first 32 bytes of OUT data) per CBW, as usbmon truncates
+    for line in capture.read_text().splitlines():
+        f = line.split()
+        if f[2] == "S" and f[3].startswith("Bo") and "=" in f:
+            data = bytes.fromhex("".join(f[f.index("=") + 1:]))
+            if data[:4] == b"USBC":
+                sent.append([data[15:15 + data[14]], None])
+            elif sent and sent[-1][1] is None:
+                sent[-1][1] = data
+    sent = [c for c in sent if c[0][0] in (0xf0, 0xf1, 0xf2)]
+    ours = [[cdb, data[:32] if data else None] for cdb, data in commands(fot)]
+    # The pad restarted after the last block, before GuliKit's updater asked for the final status.
+    assert sent == ours[:-1] and len(sent) == 1 + 714 + 1
+    print("PASS loader.py sends GuliKit's updater sequence from the capture: F1, 714 F0 blocks, F2.")
 
 
 class Machine:
@@ -268,7 +285,8 @@ def verify(path, folder):
     decode.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_int16)]
     decode.restype = ctypes.c_bool
     sample = (ctypes.c_int16 * 4)()
-    modified = experiment(code)
+    modified = patch(code)
+    check_image(path, code, modified, folder)
     check_transitions(modified)
     check_xinput(code, modified)
     check_linux(modified, decode)
