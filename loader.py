@@ -11,6 +11,7 @@ The loader is part of the CPU1 firmware it replaces: an image that does not boot
 takes upgrade mode with it.
 """
 import ctypes
+import errno
 import fcntl
 import os
 import sys
@@ -54,8 +55,8 @@ def scsi(fd, cdb, data=None, tries=10):
     for left in range(tries - 1, -1, -1):
         try:
             return once(fd, cdb, data)
-        except OSError:
-            if not left:
+        except OSError as e:
+            if not left or e.errno == errno.ENODEV:  # the DLL does not retry a vanished device either
                 raise
             time.sleep(0.02)
 
@@ -100,23 +101,25 @@ def write(image):
     reply = scsi(fd, F1)
     if reply[:16] != image[0x70:0x80]:
         sys.exit(f"Pad reports image ID {reply[:16].hex()}, not this container's {image[0x70:0x80].hex()}")
-    status = scsi(fd, F2)  # reads one RAM byte, no side effect
-    if status[:1] not in (b"", b"\0"):
-        sys.exit(f"Loader status is already {status[0]} (1 = same image, 7 = a download started in this session). "
-                 "It takes one download per upgrade-mode session: double-click Mode, enter upgrade mode again, retry.")
     print(f"{path}: installed {version(reply)}, writing {version(image[0x70:0x84])} {sha256(image).hexdigest()}")
     steps = list(commands(image))[1:]
     for n, (cdb, data) in enumerate(steps[:-1]):
         try:
             reply = scsi(fd, cdb, data)
         except OSError as e:
+            if n == len(steps) - 2 and e.errno == errno.ENODEV:
+                # The loader restarts the pad inside the last block, before its SCSI status.
+                return print("\nPad restarted after the last block, as it does with GuliKit's updater.")
             if cdb != F2:
                 raise
             # GuliKit's updater ignores a failed status read here (it stalled in the capture).
             print(f"\nStatus after block 0 unreadable ({e}), going on as GuliKit's updater does")
             continue
         if reply[:1] not in (b"", b"\0"):  # GuliKit's updater stops on a non-zero status byte
-            sys.exit(f"Loader reported error {reply[0]} after block 0; nothing more was sent")
+            why = {1: "same image as installed, no update",
+                   7: "a download already started in this upgrade-mode session; double-click Mode, "
+                      "enter upgrade mode again and retry"}.get(reply[0], "see README")
+            sys.exit(f"Loader reported error {reply[0]} after block 0 ({why}); nothing more was sent")
         print(f"\r{n + 1}/{len(steps) - 1}", end="", flush=True)
     try:
         reply = scsi(fd, F2, tries=1)
