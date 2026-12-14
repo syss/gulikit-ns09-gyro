@@ -100,6 +100,10 @@ def write(image):
     reply = scsi(fd, F1)
     if reply[:16] != image[0x70:0x80]:
         sys.exit(f"Pad reports image ID {reply[:16].hex()}, not this container's {image[0x70:0x80].hex()}")
+    status = scsi(fd, F2)  # reads one RAM byte, no side effect
+    if status[:1] not in (b"", b"\0"):
+        sys.exit(f"Loader status is already {status[0]} (1 = same image, 7 = a download started in this session). "
+                 "It takes one download per upgrade-mode session: double-click Mode, enter upgrade mode again, retry.")
     print(f"{path}: installed {version(reply)}, writing {version(image[0x70:0x84])} {sha256(image).hexdigest()}")
     steps = list(commands(image))[1:]
     for n, (cdb, data) in enumerate(steps[:-1]):

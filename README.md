@@ -105,7 +105,7 @@ python3 loader.py info  # upgrade mode: installed ID and version, writes nothing
 python3 loader.py write stock.fot --yes
 ```
 
-`write` checks every CRC and the image ID before sending. The gyro image keeps version 1.18, so GuliKit's V1.18 updater calls it "up to date". Go back to stock with `loader.py write stock.fot --yes`.
+`write` checks every CRC and the image ID before sending. The loader takes one download per upgrade-mode session and reports in F2: 1 for an image identical to the installed one ("no update"), 7 when a download already started in this session ("First Start Error"). `write` stops on either before sending a block; double-click Mode and enter upgrade mode again. The gyro image keeps version 1.18, so GuliKit's V1.18 updater calls it "up to date". Go back to stock with `loader.py write stock.fot --yes`.
 
 ## License
 
