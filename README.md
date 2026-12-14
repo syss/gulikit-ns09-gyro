@@ -2,7 +2,7 @@
 
 Experimental gyro support for CPU1 **V1.18 and V1.19**. The project builds a complete image from a matching GuliKit updater. No vendor firmware is included.
 
-> **Hardware status** — Both gyro builds pass emulation. The Linux client wrote stock V1.19 successfully. The loader declined gyro V1.19 over stock V1.19 with status 1. No gyro build has booted on a pad yet.
+> **Hardware status** — A wired NS09 booted the V1.19 gyro build and returned fresh three-axis samples in A mode on Linux. Both gyro builds pass emulation. See [hardware observations](#hardware-observations) for the exact tests and upgrade sequence.
 >
 > **Recovery risk** — CPU1 contains the USB loader. A failed boot may disable Set + A recovery permanently. There is no known firmware read-back command. **Never flash `gyro.bin` or `gyro119.bin`.** They are sparse overlays with zero-filled gaps.
 
@@ -90,7 +90,7 @@ The branches at 0xfa50 and 0x15b94 use the added code listed above. Only a stand
 
 `linux_gyro.py` opens an authorized Linux usbfs node, checks the X-mode IDs and manufacturer, and requests only the private motion descriptor. It leaves the gamepad interface attached to [xpad](https://github.com/torvalds/linux/blob/master/drivers/input/joystick/xpad.c). It does not expose an SDL or Steam gyro automatically.
 
-For a future hardware test with compatible firmware, build `make motion.so`, then use `python3 linux_gyro.py /dev/bus/usb/BBB/DDD` with the actual USB node. Hold still for 100 fresh samples to measure bias. Repeated counters are skipped. A stale stream, failed read or excess movement during calibration stops the helper. Stock firmware lacks this read.
+With compatible firmware, build `make motion.so`, then use `python3 linux_gyro.py /dev/bus/usb/BBB/DDD` with the actual USB node. Hold still for 100 fresh samples to measure bias. Repeated counters are skipped. A stale stream, failed read or excess movement during calibration stops the helper. Stock firmware lacks this read.
 
 The helper serves motion only on loopback UDP port 26760. Select [DSU/Cemuhook](https://v1993.github.io/cemuhook-protocol/) slot zero for gyro in a compatible emulator and use the normal Linux gamepad for controls. Sensitivity uses [SDL’s Switch fallback](https://github.com/libsdl-org/SDL/blob/release-3.4.22/src/joystick/hidapi/SDL_hidapi_switch.c) until measured. Pitch, yaw and roll follow Dolphin’s [SDL axes](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/SDL/SDLGamepad.h) and [DSU signs](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPClient.cpp). Only gyro is supplied. Acceleration fields are zero.
 
@@ -98,7 +98,7 @@ The helper serves motion only on loopback UDP port 26760. Select [DSU/Cemuhook](
 
 The tests use real USB descriptors and captures, synthetic internal frames, and known controls at the report builders. The Switch test covers its motion copy. It skips pairing and the full Switch gamepad handshake. Hardware reconfiguration, ROM memcpy, interrupts and bus timing are outside the emulation. The Linux simulation exercises the C decoder and a real loopback UDP exchange. A separate client built using [Dolphin’s protocol header](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPProto.h) validated slot discovery and gyro data. It skips actual USB access and the Dolphin application.
 
-Remaining checks include fresh X/A/D samples from the other chip, consistency during concurrent reads, descriptor caching and poll rates, Linux and Android USB access, Windows XInput binding on D, calibration, Bluetooth pairing and transport, and the firmware aim assist (settings + L/ZL), which may run on the other chip. The zero-filled space must be confirmed executable on the real device. The upgrade-mode loader is part of the CPU1 image (its `8087:1024` descriptor, serial and SCSI names sit in XCOD), so an image that does not boot also loses USB recovery. Nothing shows whether the chip has another way back.
+The hardware run below covers A on Linux. Remaining checks include X and D motion, the patched Switch handshake, Android USB access, Windows XInput binding on D, Linux DSU with a real game, calibration, Bluetooth pairing and firmware aim assist. Set + A recovery after a failed boot is unproven. The loader's `8087:1024` descriptor and SCSI names reside in CPU1 itself.
 
 ## Updater notes
 
@@ -155,6 +155,21 @@ In Unicorn, the stock header routine at 0x1ae66 processed all eight combinations
 | Linux, stock V1.18 → stock V1.18 | Status 1 after the header. An immediate V1.19 attempt in the same session returned 7. |
 | Linux, fresh session, stock V1.18 → stock V1.19 | 714 blocks in about seven seconds. USB detached during the final block. Restarted in A and `info` confirmed 1.19. |
 | Linux, stock V1.19 → gyro V1.19 | Status 1 after the header. No program blocks sent. `info` still reported 1.19. |
+| Linux, fresh session, stock V1.19 → stock V1.18 | Restarted in A after 6.3 seconds. A new Set + A session confirmed 1.18. |
+| Linux, fresh session, stock V1.18 → gyro V1.19 | Restarted in A after 6.4 seconds. Stock `0079:181c` device and configuration descriptors matched. The new USB read returned 120 consecutive samples with advancing counters while `usbhid` stayed attached. |
+
+### Live gyro and controls, 15 December 2026
+
+The private descriptor confirmed the patch was running. Linux read it alongside the A-mode gamepad events at about 83 reads/s with a 10 ms pause between requests. This measures the test loop. The sensor rate is unknown.
+
+| Action | Gyro and gamepad observations |
+|---|---|
+| Initial 120 reads at rest | Raw X −59 to −56, Y 121 to 128, Z −21 to −18. All counters advanced. |
+| Rotate on all three axes, hands off controls | Raw X −9456 to 8382, Y −7200 to 8216, Z −7081 to 6916. No stick or button events during this interval. |
+| Press a face button and sweep the right stick | Linux reported button 305 down/up and both right-stick axes across 0–255. Gyro counters continued advancing. |
+| Select D from A | A disconnected. No replacement USB device appeared on the port before testing stopped. The cause is unknown. D as XInput is verified only in emulation. |
+
+Two quiet intervals included an isolated X reading of −199 near a baseline of −58. Sample consistency during frame updates still needs investigation. The D reconnect is the first hardware check to repeat.
 
 ## License
 
