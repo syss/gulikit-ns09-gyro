@@ -1,4 +1,12 @@
-/* RV32IMC V1.18 XCOD offsets, loaded into Unicorn only. */
+/* RV32IMC XCOD offsets. Never send this sparse overlay to a loader. */
+#ifdef V119
+#define ROUTINES 0x44040
+#define LATCH 0x59e
+#else
+#define ROUTINES 0x43e40
+#define LATCH 0x58a
+#endif
+
 .option norelax
 .text
 .org 0x747a
@@ -19,7 +27,7 @@ resume_string:
     j d_radio
 resume_d:
 
-.org 0x43e40
+.org ROUTINES
 d_radio:
     /* Select the same radio profile and name as X, retaining D's pairing slot. */
     li t1, 1
@@ -45,7 +53,7 @@ read_motion:
     /* X, A and D answer. Reject stale or mismatched selectors mid-switch. */
     lbu t1, 722(t0)            /* most recent frame */
     lui t2, 0x17
-    lbu t2, 1418(t2)           /* selector latched for configuration */
+    lbu t2, LATCH(t2)          /* selector latched for configuration */
     bne t1, t2, reject
     li t3, 91                  /* X and D share the Xbox 360 identity */
     li t2, 3

@@ -1,13 +1,19 @@
-"""Offline NS08/NS09 CPU1 V1.18 reader and image builder. Never execute the Windows updater."""
+"""Offline NS08/NS09 CPU1 reader and image builder. Never execute the Windows updater."""
 from binascii import crc_hqx
 from hashlib import sha256
 from pathlib import Path
 from struct import pack_into, unpack_from
 
-# GuliKit updater EXEs whose container this reads. The gyro patch is built on V1.18 only.
+# GuliKit updater EXEs whose container this reads.
 UPDATERS = {"4c4e21fe3e41b49d8acfb83e0344741928328c0a1bc876e5db6665b52b8723c8": "V1.18",
             "18e3875f5ce99c05ac665bfd6696e888bb43bd9119b5499a0699b7c257fd618e": "V1.19"}
-CODE = "b0ffbbf693f380370172ea34edc4e04d0ddbe869c2ff4e75019d3be05bd0cfaa"
+# Stock XCOD SHA-256 -> overlay, routine offset, verified overlay SHA-256.
+OVERLAYS = {
+    "b0ffbbf693f380370172ea34edc4e04d0ddbe869c2ff4e75019d3be05bd0cfaa":
+        ("gyro.bin", 0x43e40, "d4e1c1e615a8d84f6973c231b933be8674094d3cd22bfeee773adf8befd5bd3d"),
+    "5674e2180b6dcf5b5161e77f8ab3e7e9e50d93e136fbe9ead4e4466602e48b91":
+        ("gyro119.bin", 0x44040, "c2335ffc82b12456d8bc332391af3c90398179c3b44071ad7292dbf3c0cad7bb"),
+}
 BLOCK = 512
 
 
@@ -50,11 +56,14 @@ def check(fot):
     if (len(fot) != 0x59400 or fot[:4] != b"FOT\0" or fot[0x5c:0x60] != b"EPIC"
             or fot[:BLOCK] != fot[0x58200:0x58400]):
         raise ValueError("unexpected FOT container")
-    # 0xfe covers the header, 0x88 the program area (header copy excluded).
-    for at, start, stop in ((0xfe, 0, 0xfe), (0x88, 0x200, 0x58200)):
+    for at, start, stop in ((0xfe, 0, 0xfe), (0x88, 0x200, 0x58200), (0x84, 0x58400, 0x58600),
+                            (0x86, 0x58600, 0x58800), (0x8a, 0x58400, 0x59400)):
         if crc_hqx(fot[start:stop], 0xffff) != unpack_from("<H", fot, at)[0]:
             raise ValueError(f"FOT checksum at {at:#x}")
     _, header, length, _, _ = unpack_from("<4sIIHH", fot, 0x200)
+    version, = unpack_from("<H", fot, 0x80)
+    if header != 0x600 or length != {118: 0x44200, 119: 0x44400}.get(version):
+        raise ValueError("unexpected CPU1 version or XCOD layout")
     xres = 0x200 + header + length  # V1.18 0x44a00, V1.19 0x44c00
     return section(fot, 0x200, b"XCOD", length), section(fot, xres, b"XRES", 0x13200)
 
@@ -69,18 +78,26 @@ def container(path):
 
 
 def recover(path):
+    """Return decoded stock code and resources from a known updater."""
     code, resources = check(container(path))
-    if sha256(code).hexdigest() != CODE:
-        raise ValueError("unexpected CPU1 code: the gyro patch needs the V1.18 updater")
+    if sha256(code).hexdigest() not in OVERLAYS:
+        raise ValueError("unexpected stock CPU1 code")
     return code, resources
 
 
 def patch(code):
-    """Stock code with the gyro.bin hooks and routine."""
-    overlay = Path("gyro.bin").read_bytes()
-    assert 0x43e40 < len(overlay) <= 0x44000 and not any(code[0x43e40:0x44000])
+    """Apply only the overlay verified for this exact stock code."""
+    layout = OVERLAYS.get(sha256(code).hexdigest())
+    if not layout:
+        raise ValueError("unexpected stock CPU1 code")
+    name, routines, expected = layout
+    overlay = Path(name).read_bytes()
+    if sha256(overlay).hexdigest() != expected:
+        raise ValueError(f"unexpected {name}, rebuild with make -B overlays")
+    if not routines < len(overlay) <= len(code) - BLOCK or any(code[routines:]):
+        raise ValueError("gyro routines must fit in padding before the blank final block")
     patched = bytearray(code)
-    for start, stop in ((0x747a, 0x747e), (0xfa50, 0xfa54), (0x15b94, 0x15b98), (0x43e40, len(overlay))):
+    for start, stop in ((0x747a, 0x747e), (0xfa50, 0xfa54), (0x15b94, 0x15b98), (routines, len(overlay))):
         patched[start:stop] = overlay[start:stop]
     return bytes(patched)
 

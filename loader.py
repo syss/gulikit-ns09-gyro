@@ -1,9 +1,9 @@
 """Linux client for the NS09 CPU1 upgrade-mode loader (USB 8087:1024, SCSI "Gamepad Updater").
 
   python3 loader.py info                  read the installed image ID and version; writes nothing
-  python3 loader.py build UPDATER OUT     gyro image: stock V1.18 with gyro.bin (make gyro.bin first)
+  python3 loader.py build UPDATER OUT     gyro image for V1.18 or V1.19 (make overlays first)
   python3 loader.py build UPDATER OUT --stock    GuliKit's own image, from the V1.18 or V1.19 updater
-  python3 loader.py write IMAGE --yes     flash IMAGE (never tested on hardware)
+  python3 loader.py write IMAGE --yes     flash a complete FOT image
 
 Upgrade mode: pad off, USB cable in, hold Set + A. The vendor commands need the SCSI
 generic node: `sudo modprobe sg`, then read/write access to the pad's /dev/sgN.
@@ -19,7 +19,7 @@ import time
 from hashlib import sha256
 from pathlib import Path
 
-from cpu1 import BLOCK, check, container, encode, patch, recover
+from cpu1 import BLOCK, check, container, encode, patch
 
 # CDBs exactly as GuliKit's updater sent them. Bytes 6-9 are leftover stack bytes there
 # (drive letter, stack cookie); the loader reads only the opcode.
@@ -116,7 +116,7 @@ def write(image):
             print(f"\nStatus after block 0 unreadable ({e}), going on as GuliKit's updater does")
             continue
         if reply[:1] not in (b"", b"\0"):  # GuliKit's updater stops on a non-zero status byte
-            why = {1: "same image as installed, no update",
+            why = {1: "no update, settings checksums match even if the program differs",
                    7: "a download already started in this upgrade-mode session; double-click Mode, "
                       "enter upgrade mode again and retry"}.get(reply[0], "see README")
             sys.exit(f"Loader reported error {reply[0]} after block 0 ({why}); nothing more was sent")
@@ -133,7 +133,7 @@ def main(argv):
         return info()
     if argv[:1] == ["build"] and len(argv) in (3, 4) and argv[3:] in ([], ["--stock"]):
         fot = container(argv[1])
-        image = fot if argv[3:] else encode(fot, patch(recover(argv[1])[0]))
+        image = fot if argv[3:] else encode(fot, patch(check(fot)[0]))
         check(image)
         Path(argv[2]).write_bytes(image)
         return print(f"{argv[2]}: {len(image)} bytes, sha256 {sha256(image).hexdigest()}")

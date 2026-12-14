@@ -1,8 +1,10 @@
 # GuliKit KingKong 2 Pro (NS09): gyro in every mode
 
-Research into the controller's CPU1 firmware (V1.18) to give every mode gyro data, not only Switch mode.
+Experimental gyro support for CPU1 **V1.18 and V1.19**. The project builds a complete image from a matching GuliKit updater. No vendor firmware is included.
 
-> **Status: emulator only.** No controller has run this code. The repository contains no GuliKit firmware. `loader.py` builds a complete image from GuliKit's V1.18 updater and can write it from Linux, but it has never been run against a pad. **Never flash `gyro.bin`**: it is a sparse test overlay with zero-filled gaps.
+> **Hardware status** — Both gyro builds pass emulation. The Linux client wrote stock V1.19 successfully. The loader declined gyro V1.19 over stock V1.19 with status 1. No gyro build has booted on a pad yet.
+>
+> **Recovery risk** — CPU1 contains the USB loader. A failed boot may disable Set + A recovery permanently. There is no known firmware read-back command. **Never flash `gyro.bin` or `gyro119.bin`.** They are sparse overlays with zero-filled gaps.
 
 | Physical slot | Target | USB controls | Gyro |
 |---|---|---|---|
@@ -11,7 +13,9 @@ Research into the controller's CPU1 firmware (V1.18) to give every mode gyro dat
 | A | Android | Original A | Separate USB read |
 | D | Windows | Xbox 360 XInput (same as X) | Separate USB read |
 
-Games only see gyro in Switch mode, through the normal Switch Pro protocol. In X, A and D the gyro comes from an extra USB request that a helper has to read. On Linux, `linux_gyro.py` passes it to emulators such as Dolphin over DSU.
+Switch uses the normal Switch Pro motion protocol. X, A and D require a helper to read the extra USB request. On Linux, `linux_gyro.py` passes motion to emulators such as Dolphin over DSU. The extra read requires a cable. Bluetooth gyro on X/A/D is outside this patch.
+
+On the stock NS09, holding Mode cycled X → A → D → Switch. Switch exposed a separate IMU on Linux and SDL saw changes on all three gyro axes. With stock aim assist enabled, tilting while holding ZL moved the right stick in every mode. Rotation alone left the captured X, A and D input packets unchanged. Disable assist when testing whether gyro and stick motion are independent.
 
 ## Credits
 
@@ -19,19 +23,37 @@ Games only see gyro in Switch mode, through the normal Switch Pro protocol. In X
 
 ## Reproduce
 
-Use the [V1.18 CPU archive](https://gulikit.ru/download.html) as data. Extract the EXE; the check never runs it. Its SHA-256 must match the V1.18 entry of `UPDATERS` in `cpu1.py`. `loader.py build … --stock` also reads [GuliKit's V1.19 updater](https://www.gulikit.com/newsinfo/593338.html) (download behind an image CAPTCHA): same container layout and image ID, version 119, the code section 512 bytes longer. The gyro patch applies to V1.18 only.
+Extract the EXE from the [V1.18 CPU archive](https://gulikit.ru/download.html) or [GuliKit's V1.19 updater](https://www.gulikit.com/newsinfo/593338.html) (image CAPTCHA). The tools read it as data and require the exact SHA-256 in `cpu1.py`. The separate V5.1 main-controller update uses another format. Its NS09 binary was opaque in our analysis and remains untouched.
 
 On Linux use Clang with RV32IMC and LLD, a C compiler, Make, Python 3.10+ and Unicorn 2.1.4. USB captures of a stock pad (`modes.jsonl`, `X.txt`, `A.txt`, `D.txt`) are optional and not included. Without them the check compares the USB IDs only. Run
 
 ```sh
-make -B check UPDATER=/path/to/V1.18.exe CAPTURES=/path/to/captures
+make -B check UPDATER=/path/to/V1.19.exe CAPTURES=/path/to/captures
+python3 loader.py build /path/to/V1.19.exe gyro-119.fot
+python3 loader.py build /path/to/V1.19.exe stock-119.fot --stock
 ```
 
-The check is offline. It builds a host decoder and a sparse instruction overlay. **Never flash gyro.bin.** It contains only the experiment with zero-filled gaps. The check also re-encodes the stock container byte for byte and decodes the gyro image with every CRC. If `CAPTURES` holds `loader-usbmon.txt`, a usbmon recording of GuliKit's updater, it compares `loader.py`'s command sequence with it.
+For V1.18 substitute its EXE and use separate output names. Omit `CAPTURES` if unavailable. The offline check builds both overlays and a host decoder, then tests the selected version. The builder selects the overlay by the decoded stock code hash and checks its SHA-256 before copying any instructions. Use `make -B overlays` to rebuild the overlays alone.
+
+Both versions re-encode stock byte for byte. The check decodes the gyro image, compares resources, settings, ID and version, and rejects deliberately damaged blocks. With the V1.18 `loader-usbmon.txt` capture it compares command order for both versions and the first 32 bytes of each V1.18 payload.
+
+| Complete image | SHA-256 |
+|---|---|
+| Stock V1.18 | `a8c554511f5e8bf923f5f8fadb51ca30f6f10bc12e901f6ae04c1d15530ebb2f` |
+| Gyro V1.18 | `03c9f71ca0a408726d11383db23694c2bb259f86b46ea72811ceea3b9691df9a` |
+| Stock V1.19 | `77892b54d15fcfdd128e6026a1299a14ed4aab0933636b1378bb9e8a173f89d3` |
+| Gyro V1.19 | `ee48eb292bc93e37a6f02e69a2aa567820a45c8f2054e7f36609e1229605f13b` |
 
 ## Firmware map
 
-The EXE holds the FOT at 0x1712f0. XCOD and XRES use separate CRC tables. The last blank XCOD page supplies the common mask. The reader checks both headers, all 698 per-block CRCs, byte-exact re-encoding and the decoded code hash. Format and feedback polynomial reference [Bluetrum tools](https://github.com/kagaimiq/bluetrum-tools).
+The EXE holds the 365,568-byte FOT at 0x1712f0. XCOD and XRES use separate CRC tables. The last blank XCOD page supplies the common mask. Both releases use the same 153 XRES blocks. Format and feedback polynomial reference [Bluetrum tools](https://github.com/kagaimiq/bluetrum-tools).
+
+| CPU1 | XCOD bytes / blocks | XRES offset in FOT | Latched mode in RAM | Added code in XCOD (end exclusive) |
+|---|---|---|---|---|
+| V1.18 | 0x44200 / 545 | 0x44a00 | 0x1758a | 0x43e40–0x43f0a |
+| V1.19 | 0x44400 / 546 | 0x44c00 | 0x1759e | 0x44040–0x4410a |
+
+V1.19 uses the old routine space for stock data. The port moves the 202-byte routine forward one page, adjusts the jumps and uses the new latch at the addresses referenced by 0x7468, 0x7470 and 0x15cde. In each build 203 decoded bytes differ from stock, all within the three four-byte hooks and the routine. The last 512 bytes stay blank.
 
 Offsets below are in decoded XCOD. The emulator mirrors the startup copies into RAM. The 33-byte internal frame at 0x11688 ends in CC. Byte 29 drives the selector at 0x7448–0x75f8. USB dispatch reads RAM 0x11011 at 0xf8da and 0x0a34.
 
@@ -48,13 +70,13 @@ At 0x7e40 the firmware copies the first 12 frame bytes. When 0x10fd3 is clear, 0
 
 At 0x747a physical selector 2 branches to the original X path at 0x7484. Both slots then use the Xbox VID/PID, descriptors and 20-byte report builder. The physical selector is retained. At 0x15b94 the separate Bluetooth setup selects X’s radio identity while keeping D’s own storage locations. The test intercepts the storage calls and compares their offsets and lengths without accessing pairing data.
 
-The USB gyro read requires the most recent physical slot at 0x112d2 to agree with the latched selection at 0x1758a and the matching USB identity (X and D 91, A 90). A mismatch during a mode change is rejected.
+The USB gyro read requires the most recent physical slot at 0x112d2 to agree with the version-specific latch and the USB identity (X and D 91, A 90). A mismatch during a mode change is rejected.
 
 ## Independent read
 
 [XInput gamepad state](https://learn.microsoft.com/en-us/windows/win32/api/xinput/ns-xinput-xinput_gamepad) lacks gyro fields. The experiment keeps the normal X and A control reports intact and reads motion on endpoint zero.
 
-The branches at 0xfa50 and 0x15b94 use code in the observed zero-filled span starting at 0x43e40. Only a standard device GET_DESCRIPTOR request for private string index 0x47 and language 0x0409 can return motion. The firmware rejects it outside X/A, in the alternate USB personality, or while motion processing is suspended. The upper half of the 64-byte EP0 buffer temporarily holds the answer. The original handler bounds the transfer by the requested length.
+The branches at 0xfa50 and 0x15b94 use the added code listed above. Only a standard device GET_DESCRIPTOR request for private string index 0x47 and language 0x0409 can return motion. The firmware rejects it outside X/A/D, in the alternate USB personality, or while motion processing is suspended. The upper half of the 64-byte EP0 buffer temporarily holds the answer. The original handler bounds the transfer by the requested length.
 
 | Bytes | Meaning |
 |---|---|
@@ -94,18 +116,45 @@ Recorded with usbmon while GuliKit's updater ran in a Windows VM, and read from 
 | `F0` | out, 512 bytes | Next block of the FOT container, sent unchanged from offset 0 to 0x59400 |
 | `F2` | in, 20 bytes | Status, byte 0 = error code; read after the first and after the last block |
 
-There is no read-back command, so the installed firmware cannot be saved first. Container checksums, all CRC-16/CCITT with initial value 0xffff: one per XCOD/XRES block (the mask seeds), header bytes 0 to 0xfd at 0xfe, the program area 0x200 to 0x581ff at 0x88, and the settings area at 0x84, 0x86 and 0x8a. The header is repeated at 0x58200.
+The loader checks the header before accepting the rest of the download. The FOT repeats its first 512 bytes at 0x58200. These CRC-16/CCITT fields use initial value 0xffff. XCOD and XRES block CRCs instead start at the one-based block number and double as mask seeds.
+
+| FOT field | Covered bytes (end exclusive) |
+|---|---|
+| 0xfe | 0x00000–0x000fe header |
+| 0x88 | 0x00200–0x58200 program |
+| 0x84 | 0x58400–0x58600 first settings block |
+| 0x86 | 0x58600–0x58800 second settings block |
+| 0x8a | 0x58400–0x59400 complete settings area |
 
 ```sh
-make gyro.bin
-python3 loader.py build /path/to/V1.18.exe gyro.fot           # gyro image, version stays 1.18
-python3 loader.py build /path/to/V1.18.exe stock.fot --stock  # GuliKit's own image
 sudo modprobe sg        # then give yourself read/write on the pad's /dev/sgN
 python3 loader.py info  # upgrade mode: installed ID and version, writes nothing
-python3 loader.py write stock.fot --yes
 ```
 
-`write` checks every CRC and the image ID before sending. The loader takes one download per upgrade-mode session and reports in F2: 1 for an image identical to the installed one ("no update"), 7 when a download already started in this session ("First Start Error"). Both came back right after the first block, with nothing written; `write` stops there. Before the first block of a session the status byte holds a leftover value. After a 7, double-click Mode and enter upgrade mode again. The gyro image keeps version 1.18, so GuliKit's V1.18 updater calls it "up to date". Go back to stock with `loader.py write stock.fot --yes`.
+The separate command `python3 loader.py write IMAGE.fot --yes` starts a real write after checking the container CRCs and the pad's image ID. Use a complete FOT and a stable USB connection. Only one download attempt is possible per upgrade-mode session. A status read before block zero can return a leftover value (observed 23).
+
+| Status after block zero | Meaning |
+|---|---|
+| 0 | Loader accepted the header. Check for a successful restart after all 714 blocks. |
+| 1 | No update. Both settings checksums match. Stock and gyro images of the same version have this result even though their program CRCs differ. |
+| 7 | A download already started in this session, including a declined attempt. Double-click Mode to exit, then enter upgrade mode again with Set + A. |
+
+### Why a same-version write stops
+
+The Windows app compares version numbers before sending. The loader itself checks the two installed settings blocks against the incoming CRCs at 0x84 and 0x86 (XCOD 0x1b138–0x1b188). V1.18 has `7c2f 09c1` and V1.19 has `2088 09c1`. The gyro builds retain these values. The loader returns 1 when both match. Changing only the displayed version would leave the comparison unchanged.
+
+In Unicorn, the stock header routine at 0x1ae66 processed all eight combinations of two installed versions and four candidate images. Simulated flash supplied stock settings. The routine accepted all four cross-version headers and declined all four same-version headers. This checks only the first block.
+
+**Returning to stock** requires a working upgrade mode. A same-version stock file faces the same check. A different supported stock version can serve as an intermediate step, with a fresh upgrade-mode session for each transfer. Every transfer carries risk. `info` alone cannot distinguish stock and gyro at the same version. Check the private motion reply or D's USB identity after restarting.
+
+### Hardware observations
+
+| Test on one wired NS09 | Result |
+|---|---|
+| Windows updater, stock V1.19 → stock V1.18 | 714 blocks captured. Restarted in stock D. Linux `info` confirmed 1.18. |
+| Linux, stock V1.18 → stock V1.18 | Status 1 after the header. An immediate V1.19 attempt in the same session returned 7. |
+| Linux, fresh session, stock V1.18 → stock V1.19 | 714 blocks in about seven seconds. USB detached during the final block. Restarted in A and `info` confirmed 1.19. |
+| Linux, stock V1.19 → gyro V1.19 | Status 1 after the header. No program blocks sent. `info` still reported 1.19. |
 
 ## License
 

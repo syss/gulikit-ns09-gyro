@@ -1,4 +1,4 @@
-"""Execute isolated V1.18 RV32 routines against recorded descriptors and synthetic input."""
+"""Execute isolated V1.18/V1.19 RV32 routines against recorded descriptors and synthetic input."""
 import ctypes
 import json
 import socket
@@ -15,7 +15,7 @@ from unicorn.riscv_const import (
     UC_RISCV_REG_SP as SP, UC_RISCV_REG_S0 as S0, UC_RISCV_REG_S2 as S2,
 )
 
-from cpu1 import check, container, encode, patch, recover
+from cpu1 import check, container, encode, patch
 from linux_gyro import calibrated, serve
 from loader import commands
 
@@ -31,14 +31,23 @@ EP0 = 0x11cd0
 BUFFER = 0x11c8c
 
 
-def check_image(path, code, modified, folder):
-    fot = container(path)
+def check_image(fot, code, resources, modified, folder):
     assert encode(fot, code) == fot
     image = encode(fot, modified)
-    assert check(image)[0] == modified and image[0x70:0x84] == fot[0x70:0x84]
+    assert check(image) == (modified, resources)
+    assert image[0x70:0x88] == fot[0x70:0x88] and image[0x58400:] == fot[0x58400:]
+    assert image[0x88:0x8a] != fot[0x88:0x8a]
+    for offset in (0x88, 0x800, 0x58400, 0x58600, 0x593ff):
+        broken = bytearray(image)
+        broken[offset] ^= 1
+        try:
+            check(broken)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted damage at {offset:#x}")
     changed = sum(a != b for a, b in zip(image[:0x58400], fot[:0x58400]))
-    print(f"PASS stock container re-encodes byte-identical; gyro image decodes with every CRC, "
-          f"same ID and version, {changed} bytes differ.")
+    print(f"PASS stock round trip, gyro CRCs, unchanged ID, version, settings and XRES, "
+          f"{changed} container bytes differ. Corruption rejected.")
     capture = folder / "loader-usbmon.txt"
     if not capture.exists():
         return
@@ -54,12 +63,17 @@ def check_image(path, code, modified, folder):
     sent = [c for c in sent if c[0][0] in (0xf0, 0xf1, 0xf2)]
     ours = [[cdb, data[:32] if data else None] for cdb, data in commands(fot)]
     # The pad restarted after the last block, before GuliKit's updater asked for the final status.
-    assert sent == ours[:-1] and len(sent) == 1 + 714 + 1
-    print("PASS loader.py sends GuliKit's updater sequence from the capture: F1, 714 F0 blocks, F2.")
+    assert len(sent) == 1 + 714 + 1
+    assert [cdb for cdb, _ in sent] == [cdb for cdb, _ in ours[:-1]]
+    print("PASS recorded loader command order: F1, first F0, F2, remaining 713 F0 blocks.")
+    if unpack_from("<H", fot, 0x80)[0] == 118:  # The recording contains V1.18 firmware bytes.
+        assert sent == ours[:-1]
+        print("PASS V1.18 payload prefixes match usbmon.")
 
 
 class Machine:
     def __init__(self, code):
+        self.latch = {0x44200: 0x1758a, 0x44400: 0x1759e}[len(code)]
         u = self.u = Uc(UC_ARCH_RISCV, UC_MODE_RISCV32)
         u.mem_map(0, 0x1000, UC_PROT_READ)  # idle status register at 0x6c8
         u.mem_map(BASE, 0x45000)
@@ -93,7 +107,7 @@ class Machine:
         self.u.mem_write(0x11688, bytes(29) + bytes([selector, 0, 0, 0xcc]))
         self.run(0x54c52, 0x54296)  # stop before hardware reconfiguration
         self.u.mem_write(0x11017, b"\1")
-        assert self.u.mem_read(0x112d2, 1)[0] == self.u.mem_read(0x1758a, 1)[0] == selector
+        assert self.u.mem_read(0x112d2, 1)[0] == self.u.mem_read(self.latch, 1)[0] == selector
         assert self.u.mem_read(0x11011, 1)[0] == usb
         assert self.u.mem_read(0x11235, 1)[0] == bt
 
@@ -203,7 +217,7 @@ def check_transitions(code):
         for slot in ("D", mode, "D", mode):
             trial.select(slot, "X" if slot == "D" else slot)
             trial.motion(True)
-            for address in (0x112d2, 0x1758a):
+            for address in (0x112d2, trial.latch):
                 trial.u.mem_write(address, bytes([MODES[mode if slot == "D" else "D"][0]]))
                 trial.motion(False)
                 trial.u.mem_write(address, bytes([MODES[slot][0]]))
@@ -278,7 +292,8 @@ def check_linux(modified, decode):
 def verify(path, folder):
     if not __debug__:
         raise RuntimeError("verification requires assertions")
-    code, resources = recover(path)
+    fot = container(path)
+    code, resources = check(fot)
     for label, blob in [("XCOD", code), ("XRES", resources)]:
         print(label, len(blob) // 512, "block CRCs and round trips OK", sha256(blob).hexdigest())
     decode = ctypes.CDLL("./motion.so").decode_motion
@@ -286,7 +301,7 @@ def verify(path, folder):
     decode.restype = ctypes.c_bool
     sample = (ctypes.c_int16 * 4)()
     modified = patch(code)
-    check_image(path, code, modified, folder)
+    check_image(fot, code, resources, modified, folder)
     check_transitions(modified)
     check_xinput(code, modified)
     check_linux(modified, decode)
