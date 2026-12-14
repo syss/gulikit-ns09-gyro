@@ -1,19 +1,22 @@
 """Execute isolated V1.18 RV32 routines against recorded descriptors and synthetic input."""
 import ctypes
 import json
+import socket
 import sys
+from binascii import crc32
 from hashlib import sha256
 from pathlib import Path
 from struct import pack, unpack_from
 
-from unicorn import Uc, UC_ARCH_RISCV, UC_MODE_RISCV32, UC_PROT_READ
+from unicorn import Uc, UC_ARCH_RISCV, UC_HOOK_CODE, UC_MODE_RISCV32, UC_PROT_READ
 from unicorn.riscv_const import (
     UC_RISCV_REG_A0 as A0, UC_RISCV_REG_A1 as A1, UC_RISCV_REG_A2 as A2,
     UC_RISCV_REG_PC as PC, UC_RISCV_REG_RA as RA,
-    UC_RISCV_REG_SP as SP, UC_RISCV_REG_S0 as S0,
+    UC_RISCV_REG_SP as SP, UC_RISCV_REG_S0 as S0, UC_RISCV_REG_S2 as S2,
 )
 
 from cpu1 import recover
+from linux_gyro import calibrated, serve
 
 BASE = 0x10000000
 # Physical selector, USB dispatch, Bluetooth selector, VID/PID, USB input length
@@ -31,7 +34,9 @@ def experiment(code):
     overlay = Path("gyro.bin").read_bytes()
     assert 0x43e40 < len(overlay) <= 0x44000 and not any(code[0x43e40:0x44000])
     patched = bytearray(code)
+    patched[0x747a:0x747e] = overlay[0x747a:0x747e]
     patched[0xfa50:0xfa54] = overlay[0xfa50:0xfa54]
+    patched[0x15b94:0x15b98] = overlay[0x15b94:0x15b98]
     patched[0x43e40:len(overlay)] = overlay[0x43e40:]
     return bytes(patched)
 
@@ -63,18 +68,38 @@ class Machine:
             raise RuntimeError(f"stopped at {u.reg_read(PC):#x}") from exc
         assert u.reg_read(PC) == stop, hex(u.reg_read(PC))
 
-    def select(self, mode):
-        selector, usb, bt, _, _ = MODES[mode]
+    def select(self, mode, expected=None):
+        selector = MODES[mode][0]
+        _, usb, bt, _, _ = MODES[expected or mode]
         self.u.mem_write(0x11017, b"\0")
         self.u.mem_write(0x112ea, b"\1")
         self.u.mem_write(0x11688, bytes(29) + bytes([selector, 0, 0, 0xcc]))
         self.run(0x54c52, 0x54296)  # stop before hardware reconfiguration
         self.u.mem_write(0x11017, b"\1")
+        assert self.u.mem_read(0x112d2, 1)[0] == self.u.mem_read(0x1758a, 1)[0] == selector
         assert self.u.mem_read(0x11011, 1)[0] == usb
         assert self.u.mem_read(0x11235, 1)[0] == bt
 
     def transfer(self):
         return bytes(self.u.mem_read(self.u.reg_read(A1), self.u.reg_read(A2)))
+
+    def radio(self):
+        # Skip both storage reads. Compare offsets and lengths only.
+        reads = []
+        def skip_read(u, address, size, data):
+            reads.append((u.reg_read(A1), u.reg_read(A2)))
+            u.reg_write(PC, u.reg_read(RA))
+
+        u = self.u
+        u.reg_write(S2, 0x12000)  # set by the enclosing function at 0x15bf6
+        hook = u.hook_add(UC_HOOK_CODE, skip_read, begin=BASE + 0x1a11c, end=BASE + 0x1a11c)
+        try:
+            self.run(BASE + 0x15cda, BASE + 0x15d04)
+        finally:
+            u.hook_del(hook)
+        self.run(BASE + 0x1395c)
+        name = bytes(u.mem_read(u.reg_read(A0), 32)).split(b"\0", 1)[0].decode()
+        return (u.mem_read(0x11235, 1)[0], name), reads
 
     def descriptor(self, kind, index=0):
         length = 18 if kind == 1 else 255
@@ -153,6 +178,84 @@ def compare_captures(folder, mode, device, config, hid):
     return f"device+config matched, {len(packets)} reports, {len(rotation)} identical on rotation"
 
 
+def check_transitions(code):
+    for mode in ("X", "A"):
+        trial = Machine(code)
+        for slot in ("D", mode, "D", mode):
+            trial.select(slot, "X" if slot == "D" else slot)
+            trial.motion(slot != "D")
+            for address in (0x112d2, 0x1758a):
+                trial.u.mem_write(address, bytes([MODES[mode if slot == "D" else "D"][0]]))
+                trial.motion(False)
+                trial.u.mem_write(address, bytes([MODES[slot][0]]))
+    print("PASS D on startup, D-X-D-X and D-A-D-A, including stale frame and latched mode.")
+
+
+def check_xinput(original, modified):
+    xbox, d = Machine(original), Machine(modified)
+    xbox.select("X")
+    d.select("D", "X")
+    for i in range(256):
+        controls = bytearray(11)
+        controls[:3] = (1 << (i % 24)).to_bytes(3, "little")
+        controls[4:10] = bytes([i, 255 - i, i, 255 - i, i ^ 128, i ^ 127])
+        expected = xbox.report("X", bytes(controls), (0, 0, 0))
+        actual = d.report("D", bytes(controls), (i, -i, i * 2))
+        assert actual == expected and actual[4:6] == controls[4:6]
+        d.motion(False)
+    print("PASS D vs stock X, 256 trigger levels, stick sweeps and 24 input bits with motion rejected.")
+
+
+def check_linux(modified, decode):
+    machine = Machine(modified)
+    machine.select("X")
+    raw = (ctypes.c_int16 * 4)()
+
+    def frames():
+        # A nonzero stationary bias, duplicate and counter wrap precede the test turn.
+        machine.u.mem_write(0x11010, b"\xf0")
+        for i in range(101):
+            rates = (10, -20, 30) if i < 100 else (110, -220, -270)
+            machine.report("X", bytes(11), rates)
+            reply = machine.motion(True)
+            assert decode(reply, len(reply), raw)
+            yield tuple(raw)
+            if i == 50:
+                yield tuple(raw)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server, \
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        server.bind(("127.0.0.1", 0))
+        client.connect(server.getsockname())
+        client.settimeout(1)
+
+        def request(kind, body):
+            datagram = pack("<4sHHIII", b"DSUC", 1001, len(body) + 4, 0, 5, kind) + body
+            return datagram[:8] + pack("<I", crc32(datagram)) + datagram[12:]
+
+        def receive(kind, length):
+            data = client.recv(256)
+            assert len(data) == length and data[:8] == pack("<4sHH", b"DSUS", 1001, length - 16)
+            assert unpack_from("<I", data, 16)[0] == kind
+            assert unpack_from("<I", data, 8)[0] == crc32(data[:8] + bytes(4) + data[12:])
+            return data
+
+        client.send(request(0x100000, b"")[:-1] + b"\xff")  # bad CRC
+        client.send(request(0x100000, b""))
+        client.send(request(0x100001, pack("<I4B", 4, 0, 1, 2, 3)))
+        client.send(request(0x100002, b"\1" + bytes(7)))
+        serve(server, calibrated(frames()))
+        assert receive(0x100000, 24)[20:] == pack("<H2x", 1001)
+        for slot in range(4):
+            info = receive(0x100001, 32)
+            assert info[20] == slot and info[21] == (2 if slot == 0 else 0)
+        data = receive(0x100002, 100)
+        assert data[31] == 1 and data[36:40] == bytes(4) and data[40:44] == b"\x80" * 4
+        pitch, yaw, roll = unpack_from("<3f", data, 88)
+        assert (round(pitch), round(yaw), round(roll)) == (-7, 21, 14)
+    print(f"PASS Linux loopback DSU, 100 bias samples, pitch/yaw/roll {pitch:.2f} {yaw:.2f} {roll:.2f} deg/s")
+
+
 def verify(path, folder):
     if not __debug__:
         raise RuntimeError("verification requires assertions")
@@ -163,19 +266,35 @@ def verify(path, folder):
     decode.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_int16)]
     decode.restype = ctypes.c_bool
     sample = (ctypes.c_int16 * 4)()
-    stock, trial = Machine(code), Machine(experiment(code))
+    modified = experiment(code)
+    check_transitions(modified)
+    check_xinput(code, modified)
+    check_linux(modified, decode)
+    stock, trial = Machine(code), Machine(modified)
+    xbox = Machine(code)
+    xbox.select("X")
+    xbox_radio, xbox_reads = xbox.radio()
     for mode, (selector, usb, bt, identity, length) in MODES.items():
-        for machine in (stock, trial):
-            machine.select(mode)
+        stock.select(mode)
+        profile = "X" if mode == "D" else mode
+        trial.select(mode, profile)
+        stock_radio, reads = stock.radio()
+        assert stock_radio[0] == bt
+        trial_radio, trial_reads = trial.radio()
+        assert trial_radio == (xbox_radio if mode == "D" else stock_radio)
+        assert trial_reads == reads and len(reads) == 2
+        if mode == "D":
+            assert reads != xbox_reads and trial_radio != stock_radio
         device, config = stock.descriptor(1), stock.descriptor(2)
         hid = stock.descriptor(0x22) if mode != "X" else b""
         evidence = compare_captures(folder, mode, device, config, hid)
-        assert trial.descriptor(1) == device
-        if hid:
+        reference = xbox if mode == "D" else stock
+        assert trial.descriptor(1) == reference.descriptor(1)
+        if profile != "X":
             assert trial.descriptor(0x22) == hid
-        assert trial.descriptor(2) == config
+        assert trial.descriptor(2) == reference.descriptor(2)
         for index in range(4):
-            assert trial.descriptor(3, index) == stock.descriptor(3, index)
+            assert trial.descriptor(3, index) == reference.descriptor(3, index)
         stock.motion(False)
         enabled = mode in ("X", "A")
         trial.motion(False, lang=0)
@@ -189,9 +308,9 @@ def verify(path, folder):
         for controls in [bytes(11), bytes([255] * 11), bytes.fromhex("65 69 03 00 72 8a 7f 80 00 ff 80")]:
             resting = None
             for x, y, z in [(0, 0, 0), (1, 0, 0), (0, -2, 0), (0, 0, 3), (-32767, 32767, -32768)]:
-                old, new = [m.report(mode, controls, (x, y, z)) for m in (stock, trial)]
+                old, new = [m.report(profile, controls, (x, y, z)) for m in (reference, trial)]
                 gyro = pack("<hhh", -y, x, z)  # 0x831e swaps X/Y before negating the first axis.
-                assert len(old) == length and old == new
+                assert len(old) == MODES[profile][4] and old == new
                 if mode != "Switch":
                     resting = resting or new
                     assert new == resting
@@ -204,14 +323,15 @@ def verify(path, folder):
                     assert not decode(frame[:-1] + b"\0", 18, sample)
                     assert trial.motion(True, 2) == frame[:2]
                     assert trial.motion(True, 255) == frame
-                if mode == "X":
+                if profile == "X":
                     assert old[4:6] == controls[4:6] and old[14:] == bytes(6)
                 elif mode == "A":
                     assert old[7:9] == controls[4:6][::-1]
                 elif mode == "Switch":
                     assert new[19:25] == gyro
-        print(f"{mode} {identity} selector={selector} USB={usb} BT={bt} "
-              f"HID={len(hid)} IN={length} unchanged, motion read={enabled} | {evidence}")
+        print(f"{mode} selector={selector} stock {identity} IN={length} | {evidence}")
+        print(f"  trial matches stock {profile} {MODES[profile][3]} IN={len(new)}, extra gyro={enabled}, "
+              f"radio={trial_radio}, original pairing slot")
     print("PASS 60 paired synthetic inputs, 30 decoded EP0 samples including counter wrap.")
     print("Original strings 0..3, IMU gate, short reads and invalid replies checked. No device I/O.")
 

@@ -43,7 +43,7 @@ bool read_motion(HANDLE hub, ULONG port, int16_t out[4]) {
 #include <sys/ioctl.h>
 #include <linux/usbdevice_fs.h>
 
-/* fd belongs to the caller's authorized Android UsbDeviceConnection. */
+/* Linux usbfs descriptor or an authorized Android UsbDeviceConnection fd. */
 bool read_motion(int fd, int16_t out[4]) {
     uint8_t bytes[MOTION_SIZE] = {0};
     struct usbdevfs_ctrltransfer transfer = {

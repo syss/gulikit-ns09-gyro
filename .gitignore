@@ -5,4 +5,5 @@
 !/cpu1.py
 !/gyro.S
 !/motion.c
+!/linux_gyro.py
 !/verify.py

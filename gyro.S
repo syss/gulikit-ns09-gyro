@@ -1,6 +1,11 @@
 /* RV32IMC V1.18 XCOD offsets, loaded into Unicorn only. */
 .option norelax
 .text
+.org 0x747a
+    beq a5, a4, stock_x        /* physical D (2) uses X's normal controller path */
+.org 0x7484
+stock_x:
+
 .org 0xf904
 unsupported:
 .org 0xf96e
@@ -10,7 +15,18 @@ send_descriptor:
     j read_motion
 resume_string:
 
+.org 0x15b94
+    j d_radio
+resume_d:
+
 .org 0x43e40
+d_radio:
+    /* Select the same radio profile and name as X, retaining D's pairing slot. */
+    li t1, 1
+    sb t1, 565(a4)
+    sb t1, -7(s1)
+    j resume_d
+
 read_motion:
     andi a5, a5, 255           /* displaced instruction */
     li t0, 0x47
@@ -26,10 +42,20 @@ read_motion:
     bnez t1, reject
     lbu t1, -45(t0)            /* stock motion processing suspended */
     bnez t1, reject
-    lbu t1, 17(t0)
-    addi t1, t1, -90           /* Android 90 and Windows 91 only */
+    /* X and D share USB 91. Reject stale or mismatched selectors mid-switch. */
+    lbu t1, 722(t0)            /* most recent frame */
+    lui t2, 0x17
+    lbu t2, 1418(t2)           /* selector latched for configuration */
+    bne t1, t2, reject
+    li t2, 3
+    li t3, 91
+    beq t1, t2, check_usb      /* X, Linux */
     li t2, 1
-    bltu t2, t1, reject
+    bne t1, t2, reject         /* A, Android */
+    li t3, 90
+check_usb:
+    lbu t1, 17(t0)
+    bne t1, t3, reject
 
     /* Stage in the upper half of the 64-byte EP0 buffer. The stock
        handler copies at most 18 bytes to the start, honoring wLength. */
