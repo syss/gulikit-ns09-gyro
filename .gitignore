@@ -1,0 +1,8 @@
+*
+!/.gitignore
+!/Makefile
+!/README.md
+!/cpu1.py
+!/gyro.S
+!/motion.c
+!/verify.py
