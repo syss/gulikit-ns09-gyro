@@ -150,6 +150,8 @@ def compare_captures(folder, mode, device, config, hid):
     _, _, _, identity, length = MODES[mode]
     vid, pid, version = unpack_from("<HHH", device, 8)
     assert f"{vid:04x}:{pid:04x}" == identity
+    if not (folder / "modes.jsonl").exists():
+        return "identity only, no USB captures supplied"
     if mode != "X":
         rows = map(json.loads, (folder / "modes.jsonl").read_text().splitlines())
         seen = {bytes.fromhex(r["report_descriptor"]) for r in rows if "report_descriptor" in r
@@ -183,12 +185,12 @@ def check_transitions(code):
         trial = Machine(code)
         for slot in ("D", mode, "D", mode):
             trial.select(slot, "X" if slot == "D" else slot)
-            trial.motion(slot != "D")
+            trial.motion(True)
             for address in (0x112d2, 0x1758a):
                 trial.u.mem_write(address, bytes([MODES[mode if slot == "D" else "D"][0]]))
                 trial.motion(False)
                 trial.u.mem_write(address, bytes([MODES[slot][0]]))
-    print("PASS D on startup, D-X-D-X and D-A-D-A, including stale frame and latched mode.")
+    print("PASS gyro on D at startup and through D-X-D-X and D-A-D-A; stale frame or latched mode rejected.")
 
 
 def check_xinput(original, modified):
@@ -202,8 +204,8 @@ def check_xinput(original, modified):
         expected = xbox.report("X", bytes(controls), (0, 0, 0))
         actual = d.report("D", bytes(controls), (i, -i, i * 2))
         assert actual == expected and actual[4:6] == controls[4:6]
-        d.motion(False)
-    print("PASS D vs stock X, 256 trigger levels, stick sweeps and 24 input bits with motion rejected.")
+        d.motion(True)
+    print("PASS D vs stock X, 256 trigger levels, stick sweeps and 24 input bits, gyro read answered.")
 
 
 def check_linux(modified, decode):
@@ -296,7 +298,7 @@ def verify(path, folder):
         for index in range(4):
             assert trial.descriptor(3, index) == reference.descriptor(3, index)
         stock.motion(False)
-        enabled = mode in ("X", "A")
+        enabled = mode != "Switch"
         trial.motion(False, lang=0)
         trial.motion(False, request=0x81)
         for flag in (0x112e9, 0x10fd3):
@@ -332,7 +334,7 @@ def verify(path, folder):
         print(f"{mode} selector={selector} stock {identity} IN={length} | {evidence}")
         print(f"  trial matches stock {profile} {MODES[profile][3]} IN={len(new)}, extra gyro={enabled}, "
               f"radio={trial_radio}, original pairing slot")
-    print("PASS 60 paired synthetic inputs, 30 decoded EP0 samples including counter wrap.")
+    print("PASS 60 paired synthetic inputs, 45 decoded EP0 samples including counter wrap.")
     print("Original strings 0..3, IMU gate, short reads and invalid replies checked. No device I/O.")
 
 

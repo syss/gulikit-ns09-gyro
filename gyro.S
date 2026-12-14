@@ -42,14 +42,16 @@ read_motion:
     bnez t1, reject
     lbu t1, -45(t0)            /* stock motion processing suspended */
     bnez t1, reject
-    /* X and D share USB 91. Reject stale or mismatched selectors mid-switch. */
+    /* X, A and D answer. Reject stale or mismatched selectors mid-switch. */
     lbu t1, 722(t0)            /* most recent frame */
     lui t2, 0x17
     lbu t2, 1418(t2)           /* selector latched for configuration */
     bne t1, t2, reject
+    li t3, 91                  /* X and D share the Xbox 360 identity */
     li t2, 3
-    li t3, 91
     beq t1, t2, check_usb      /* X, Linux */
+    li t2, 2
+    beq t1, t2, check_usb      /* D, Windows */
     li t2, 1
     bne t1, t2, reject         /* A, Android */
     li t3, 90

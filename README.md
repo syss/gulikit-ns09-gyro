@@ -1,19 +1,27 @@
-# KingKong 2 Pro NS09 • CPU1 V1.18
+# GuliKit KingKong 2 Pro (NS09): gyro in every mode
 
-Offline experiment for TASK-190. No controller has run this code.
+Research into the controller's CPU1 firmware (V1.18) to give every mode gyro data, not only Switch mode.
+
+> **Status: emulator only.** No controller has run this code. The repository contains no GuliKit firmware and builds nothing that can be flashed. **Never flash `gyro.bin`**: it is a sparse test overlay with zero-filled gaps.
 
 | Physical slot | Target | USB controls | Gyro |
 |---|---|---|---|
 | Switch | Nintendo Switch | Original Switch Pro | Original motion report |
-| X (Windows label) | Linux | Xbox 360 via xpad | Independent USB read and local DSU feed |
-| A | Android | Original A | Independent USB read |
-| D | Windows | Xbox 360 XInput | Disabled |
+| X (Windows label) | Linux | Xbox 360 via xpad | Separate USB read, local DSU feed |
+| A | Android | Original A | Separate USB read |
+| D | Windows | Xbox 360 XInput (same as X) | Separate USB read |
+
+Games only see gyro in Switch mode, through the normal Switch Pro protocol. In X, A and D the gyro comes from an extra USB request that a helper has to read. On Linux, `linux_gyro.py` passes it to emulators such as Dolphin over DSU.
+
+## Credits
+
+[OpenAI's gpt-6.3-astra](https://openai.com/) (in Codex, xhigh reasoning) decoded the CPU1 updater, found the mode selector and wrote the first emulated gyro read, on 14 December 2026. Claude (Anthropic) finished the D-mode change, the tests and this release.
 
 ## Reproduce
 
-Use the [V1.18 CPU archive](https://gulikit.ru/download.html) as data. Extract the EXE without starting it. Its SHA-256 must match `UPDATER` in `cpu1.py`. [GuliKit lists V1.19 separately](https://www.gulikit.com/newsinfo/593338.html). Neither its layout nor the installed version is established by the USB IDs.
+Use the [V1.18 CPU archive](https://gulikit.ru/download.html) as data. Extract the EXE; the check never runs it. Its SHA-256 must match `UPDATER` in `cpu1.py`. [GuliKit lists V1.19 separately](https://www.gulikit.com/newsinfo/593338.html). Neither its layout nor the installed version is established by the USB IDs.
 
-On a Linux test host use Clang with RV32IMC and LLD, a C compiler, Make, Python 3.10+ and Unicorn 2.1.4. Stage the owner's Dec 8 `modes.jsonl` and Dec 14 `X.txt`, `A.txt`, `D.txt` together in the capture directory. They remain outside Git. From an isolated copy of this project run
+On Linux use Clang with RV32IMC and LLD, a C compiler, Make, Python 3.10+ and Unicorn 2.1.4. USB captures of a stock pad (`modes.jsonl`, `X.txt`, `A.txt`, `D.txt`) are optional and not included. Without them the check compares the USB IDs only. Run
 
 ```sh
 make -B check UPDATER=/path/to/V1.18.exe CAPTURES=/path/to/captures
@@ -40,7 +48,7 @@ At 0x7e40 the firmware copies the first 12 frame bytes. When 0x10fd3 is clear, 0
 
 At 0x747a physical selector 2 branches to the original X path at 0x7484. Both slots then use the Xbox VID/PID, descriptors and 20-byte report builder. The physical selector is retained. At 0x15b94 the separate Bluetooth setup selects X’s radio identity while keeping D’s own storage locations. The test intercepts the storage calls and compares their offsets and lengths without accessing pairing data.
 
-The USB gyro read requires the most recent physical slot at 0x112d2 to agree with the latched selection at 0x1758a and the correct USB identity. D and transitional mismatches reject gyro even though X and D share the same USB identity. This cannot rule out aim assist upstream in the other chip.
+The USB gyro read requires the most recent physical slot at 0x112d2 to agree with the latched selection at 0x1758a and the matching USB identity (X and D 91, A 90). A mismatch during a mode change is rejected.
 
 ## Independent read
 
@@ -54,7 +62,7 @@ The branches at 0xfa50 and 0x15b94 use code in the observed zero-filled span sta
 | 4–5 | frame counter modulo 256 encoded as U+0100 plus the byte |
 | 6–17 | six bytes of signed little-endian Switch gyro X/Y/Z, each encoded the same way |
 
-`motion.c` returns the frame counter and three raw axes. On [Android](https://developer.android.com/reference/android/hardware/usb/UsbDeviceConnection#getFileDescriptor()) it accepts a native descriptor from an authorized USB connection. Games need a compatible reader. The earlier Windows host function is unused by D.
+`motion.c` returns the frame counter and three raw axes. On [Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_get_descriptor_from_node_connection) it reads through the parent hub handle and port. On [Android](https://developer.android.com/reference/android/hardware/usb/UsbDeviceConnection#getFileDescriptor()) it accepts a native descriptor from an authorized USB connection. Games need a compatible reader.
 
 ## Linux X
 
@@ -68,4 +76,14 @@ The helper serves motion only on loopback UDP port 26760. Select [DSU/Cemuhook](
 
 The tests use real USB descriptors and captures, synthetic internal frames, and known controls at the report builders. The Switch test covers its motion copy. It skips pairing and the full Switch gamepad handshake. Hardware reconfiguration, ROM memcpy, interrupts and bus timing are outside the emulation. The Linux simulation exercises the C decoder and a real loopback UDP exchange. A separate client built using [Dolphin’s protocol header](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPProto.h) validated slot discovery and gyro data. It skips actual USB access and the Dolphin application.
 
-Remaining checks include fresh X/A samples from the other chip, consistency during concurrent reads, descriptor caching and poll rates, Linux and Android USB access, Windows XInput binding on D, calibration, Bluetooth pairing and transport, and D isolation with L/ZL held after a reconnect. The zero-filled space must be confirmed executable on the real device. Container integrity, firmware version matching and recovery to stock must be resolved before considering a hardware trial.
+Remaining checks include fresh X/A/D samples from the other chip, consistency during concurrent reads, descriptor caching and poll rates, Linux and Android USB access, Windows XInput binding on D, calibration, Bluetooth pairing and transport, and the firmware aim assist (settings + L/ZL), which may run on the other chip. The zero-filled space must be confirmed executable on the real device. Container integrity, firmware version matching and recovery to stock must be resolved before considering a hardware trial.
+
+## Updater notes
+
+Upgrade mode (controller off, USB connected, Set + A) turns the pad into a USB mass-storage loader: `8087:1024`, SCSI vendor "Gamepad", product "Updater", revision 1.00, zero capacity. GuliKit's updater (`UsbUpdateAppX`) and its embedded `DeviceUsb.dll` keep only drives whose `GetDriveType` is removable, open `\\.\X:`, check the storage vendor and product with `IOCTL_STORAGE_QUERY_PROPERTY`, then talk to the loader with `IOCTL_SCSI_PASS_THROUGH_DIRECT`. Before writing, it asks "upgrade from ver:X to ver:Y?", which shows the installed version.
+
+Wine 11 does not work: its mount manager answers the storage query with made-up vendor data and does not forward SCSI pass-through for drive handles, so the updater reports "enter upgrade mode first". On Linux the loader appears as `/dev/sdX` and, with the `sg` module, `/dev/sgN`; the kernel only allows vendor SCSI commands on the `sg` node.
+
+## License
+
+MIT, see `LICENSE`. GuliKit firmware and updaters are not included and remain GuliKit's.
