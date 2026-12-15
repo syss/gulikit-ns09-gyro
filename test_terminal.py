@@ -1,4 +1,4 @@
-"""Drive the actual curses picker through a pseudoterminal. Never accesses a controller."""
+"""Drive the real one-screen TUI through a pseudoterminal. Never accesses a controller."""
 import fcntl
 import os
 import pty
@@ -9,32 +9,64 @@ import sys
 import termios
 import time
 
-from firmware import OPTIONS
+import firmware
+from cpu1 import FACTORY
+
+# Child: firmware.main with two fake updaters; flash() only reports what it was given.
+CHILD = r'''
+import sys
+from pathlib import Path
+from unittest.mock import patch
+import firmware
+
+def image(v):
+    out = bytearray(0x84)
+    out[0x80:0x84] = v.to_bytes(4, "little")
+    return bytes(out)
+
+def flash(source, choices, output=None, wait=None):
+    if "--wait" in sys.argv:
+        for _ in range(40):
+            wait("No loader found: test")
+        raise AssertionError("q did not cancel")
+    print("not shown outside the TUI")
+    return "RESULT " + repr((source[0x80], sorted(choices.items()), output))
+
+found = [(Path("NS09_V1.18.zip"), image(118)), (Path("GuliKit_KingKong2_NS08_NS09_V1.19.zip"), image(119))]
+args = [a for a in sys.argv[1:] if a != "--wait"]
+with (patch.object(firmware, "available", return_value=found), patch.object(firmware, "flash", side_effect=flash),
+      patch.object(firmware, "find", side_effect=AssertionError("device touched while choosing"))):
+    try:
+        firmware.main(args)
+    except SystemExit as error:
+        print("EXIT", error.code)
+        sys.exit(1)
+'''
+UP, DOWN, RIGHT, LEFT = b"\x1b[A", b"\x1bOB", b"\x1bOC", b"\x1b[D"  # both arrow encodings in use
 
 
-def pick(keys, slot="X", default=("Switch", True)):
+def run(steps, args=(), rows=24, cols=80):
+    """steps: (text to wait for, keys to send). Returns exit status and the whole transcript."""
     master, slave = pty.openpty()
     before = termios.tcgetattr(slave)
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-    code = f"import firmware; print('RESULT', firmware.choose_profile({slot!r}, {default!r}), flush=True)"
-    process = subprocess.Popen([sys.executable, "-c", code], stdin=slave, stdout=slave, stderr=slave,
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    process = subprocess.Popen([sys.executable, "-c", CHILD, *args], stdin=slave, stdout=slave, stderr=slave,
                                env={**os.environ, "TERM": "xterm-256color"})
-    transcript = bytearray()
-    sent = False
+    transcript, pending, seen = bytearray(), list(steps), 0
     try:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if select.select([master], [], [], 0.1)[0]:
-                transcript.extend(os.read(master, 16384))
-            if not sent and b"Enter: select" in transcript:
-                os.write(master, keys)
-                sent = True
+                transcript.extend(os.read(master, 65536))
+            if pending and transcript.find(pending[0][0], seen) >= 0:
+                seen = len(transcript)
+                os.write(master, pending.pop(0)[1])
             if process.poll() is not None:
-                while select.select([master], [], [], 0)[0]:
-                    transcript.extend(os.read(master, 16384))
+                while select.select([master], [], [], 0.1)[0]:
+                    transcript.extend(os.read(master, 65536))
                 break
         else:
-            raise AssertionError("Terminal selection timed out")
+            raise AssertionError(f"TUI timed out: {bytes(transcript[-400:])}")
         assert termios.tcgetattr(slave) == before, "terminal settings not restored"
         return process.returncode, bytes(transcript)
     finally:
@@ -45,20 +77,51 @@ def pick(keys, slot="X", default=("Switch", True)):
         os.close(slave)
 
 
-for index, expected in enumerate(OPTIONS):
-    status, transcript = pick(b"\x1bOB" * index + b"\r")
-    assert status == 0 and ("RESULT " + str(expected)).encode() in transcript, transcript
-    print("PASS Down and Enter select", expected)
-status, transcript = pick(b"\x1bOA\r")
-assert status == 0 and ("RESULT " + str(OPTIONS[-1])).encode() in transcript
-status, transcript = pick(b"\x1b[B\r")
-assert status == 0 and ("RESULT " + str(OPTIONS[1])).encode() in transcript
-from firmware import FACTORY
-for slot, default in FACTORY.items():
-    status, transcript = pick(b"\r", slot, default)
-    assert status == 0 and ("RESULT " + str(default)).encode() in transcript
-status, transcript = pick(b"q")
-assert status != 0 and b"RESULT " not in transcript
-status, transcript = pick(b"\x1b")
-assert status != 0 and b"RESULT " not in transcript
-print("PASS Up wraps, normal-mode arrows, factory defaults, q/Escape cancel, and terminal restoration")
+def result(version, choices, output=None):
+    return ("RESULT " + repr((version, sorted(choices.items()), output))).encode()
+
+
+done = (b"Press any key", b"x")
+status, out = run([(b"Enter flash", b"\r"), done])
+assert status == 0 and result(119, FACTORY) in out, out[-400:]
+assert b"not shown outside the TUI" not in out.split(b"RESULT")[-1]
+for text in (b"Firmware", b"1.19", b"Switch mode", b"D mode", b"Switch Pro", b"DirectInput", b"factory 1.19"):
+    assert text in out, text
+print("PASS newest firmware preselected, Enter keeps factory choices, output stays inside the TUI")
+
+edits = LEFT + DOWN + b"g" + DOWN + RIGHT + b"g" + DOWN + DOWN + LEFT + b"\r"
+expected = {"Switch": ("Switch", False), "X": ("A", True), "A": ("A", False), "D": ("A", False)}
+status, out = run([(b"Enter flash", edits), done])
+assert status == 0 and result(118, expected) in out, out[-400:]
+assert b"changed" in out and b"gyro zeroed, accel kept" in out and b"USB gyro, needs helper" in out
+print("PASS Left/Right change firmware and types, g toggles gyro, rows show changed and gyro notes")
+
+status, out = run([(b"Enter flash", DOWN + b"g" + DOWN + RIGHT + b"r\r"), done])
+assert status == 0 and result(119, FACTORY) in out
+status, out = run([(b"Enter flash", UP + RIGHT + b"\r"), done])
+assert status == 0 and result(119, {**FACTORY, "D": ("Switch", False)}) in out
+print("PASS r restores factory, Up and Right wrap around")
+
+for keys in (b"q", b"\x1b"):
+    status, out = run([(b"Enter flash", keys)])
+    assert status != 0 and b"RESULT" not in out
+status, out = run([(b"Enlarge", b"\rq")], rows=15, cols=50)
+assert status != 0 and b"RESULT" not in out
+print("PASS q and Escape quit, a too small terminal ignores Enter")
+
+status, out = run([(b"Enter save", b"\r"), done], ["--output", "/nonexistent-dir/out.fot"])
+assert status == 0 and result(119, FACTORY, "/nonexistent-dir/out.fot") in out
+print("PASS --output saves through the same screen")
+
+status, out = run([(b"Enter flash", b"\r"), (b"Hold Set + A", b"q"), done], ["--wait"])
+assert status != 0 and b"EXIT Cancelled." in out, out[-400:]
+for step in firmware.STEPS:
+    assert step.strip().encode() in out, step
+print("PASS waiting shows the upgrade-mode steps in the TUI, q cancels")
+
+log = firmware.Log()
+log.write("Controller found\nwriting\r1/3")
+log.write("\r2/3")
+log.write("\nTransfer finished")
+assert log.lines == ["Controller found", "2/3", "Transfer finished"], log.lines
+print("PASS log keeps lines and rewrites progress on carriage return")

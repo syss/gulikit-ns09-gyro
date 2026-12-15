@@ -78,16 +78,12 @@ with tempfile.TemporaryDirectory() as folder:
     bad_code = bytearray(bad_code)
     bad_code[0x10000] ^= 1
     bad = cpu1.encode(valid, bad_code)
-    with (patch.object(firmware, "prepare_device", return_value="/dev/sg3"),
-          patch.object(firmware.os, "open", return_value=43),
-          patch.object(firmware.os, "close"),
-          patch.object(firmware, "scsi", return_value=source[0x70:0x84]),
-          patch.object(firmware, "choose_all", return_value=mixed),
+    with (patch.object(firmware, "prepare_device", side_effect=AssertionError("device accessed")),
           patch.object(firmware, "select_profiles", return_value=bad),
           patch.object(firmware, "write") as write,
           contextlib.redirect_stdout(io.StringIO())):
         try:
-            firmware.main([str(updater)])
+            firmware.flash(source, mixed)
         except ValueError as error:
             assert "outside the profile hooks" in str(error), error
         else:

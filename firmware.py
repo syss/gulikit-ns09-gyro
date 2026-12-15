@@ -1,14 +1,15 @@
-"""Select NS09 CPU1 firmware and profile functions from a vendor updater download.
+"""Choose NS09 CPU1 firmware and each mode's controller type in one screen, then flash it.
 
-  python3 firmware.py           newest updater from updaters/, select profiles, flash automatically
-  python3 firmware.py UPDATER   select profiles from this .exe or .zip and flash automatically
+  python3 firmware.py           updaters from updaters/, choose, flash
+  python3 firmware.py UPDATER   use this .exe or .zip only
   python3 firmware.py --info    show the installed version only
-  python3 firmware.py UPDATER --output IMAGE.fot   select and save without a connected controller
+  python3 firmware.py --output IMAGE.fot   choose and save, no controller needed
 
-Upgrade mode: controller off, USB cable in, hold Set + A. Sudo is requested when needed.
-Factory selections reproduce the original image exactly.
+Keys: Up/Down row, Left/Right change, g gyro, r factory, Enter flash, q quit.
+Factory choices reproduce the original image exactly. Sudo is requested when needed.
 """
 import argparse
+import contextlib
 import curses
 import os
 import re
@@ -34,9 +35,15 @@ UPDATER_FILES = {
     "4c4e21fe3e41b49d8acfb83e0344741928328c0a1bc876e5db6665b52b8723c8",
     "18e3875f5ce99c05ac665bfd6696e888bb43bd9119b5499a0699b7c257fd618e",
 }
-OPTIONS = [(protocol, gyro) for protocol in FACTORY for gyro in (True, False)]
+PROTOCOLS = list(FACTORY)
 NAMES = {"Switch": "Switch Pro", "X": "Xbox 360", "A": "Android", "D": "DirectInput"}
 UPDATERS = Path(__file__).with_name("updaters")  # GuliKit downloads, kept out of git
+STEPS = ("Put the controller into upgrade mode:",
+         "  1. Turn the controller off.",
+         "  2. Connect it to this computer with the USB cable.",
+         "  3. Hold Set + A until it shows up here.",
+         "  Loader error 7 earlier? Double-click Mode, then start again at 1.")
+SUSPEND = contextlib.nullcontext  # the TUI swaps in a context that hands the terminal to sudo
 
 
 def load_updater(path):
@@ -63,16 +70,15 @@ def load_updater(path):
     return image
 
 
-def newest_updater():
-    """The verified updater in updaters/ with the highest version, or None."""
+def available():
+    """Verified updaters in updaters/ as (path, image), oldest version first."""
     found = []
     for path in sorted(UPDATERS.glob("*")):
         try:
-            image = load_updater(path)
+            found.append((path, load_updater(path)))
         except (OSError, ValueError, zipfile.BadZipFile, zlib.error):
             continue
-        found.append((int.from_bytes(image[0x80:0x84], "little"), path.name, path))
-    return max(found)[2] if found else None
+    return sorted(found, key=lambda item: (int.from_bytes(item[1][0x80:0x84], "little"), item[0].name))
 
 
 def validate_image(source, image):
@@ -106,86 +112,21 @@ def validate_image(source, image):
         raise ValueError("Generated firmware contains unexpected container changes")
 
 
-def choose_profile(slot, default):
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
-        raise ValueError("Arrow-key selection requires an interactive terminal")
-
-    def menu(screen):
-        selected = OPTIONS.index(default)
-        screen.keypad(True)
-        try:
-            curses.curs_set(0)
-        except curses.error:
-            pass
-        while True:
-            screen.erase()
-            height, width = screen.getmaxyx()
-            if height < 14 or width < 50:
-                screen.addnstr(0, 0, "Resize terminal to at least 50 x 14", max(width - 1, 0))
-            else:
-                title = f"Slot {list(FACTORY).index(slot) + 1}/4: {slot} - factory {NAMES[FACTORY[slot][0]]}"
-                screen.addnstr(0, 0, title, width - 1)
-                for index, (protocol, gyro) in enumerate(OPTIONS):
-                    label = f"{'> ' if index == selected else '  '}{NAMES[protocol]} - gyro {'on' if gyro else 'off'}"
-                    if gyro and protocol != "Switch":
-                        label += " (USB helper)"
-                    screen.addnstr(index + 2, 0, label, width - 1,
-                                   curses.A_REVERSE if index == selected else curses.A_NORMAL)
-                screen.addstr(11, 0, "Up/Down: move   Enter: select   q: cancel")
-                note = "Switch gyro off keeps acceleration and gyro capability."
-                screen.addnstr(12, 0, note, width - 1)
-            screen.refresh()
-            key = screen.getch()
-            if key == 27:
-                screen.timeout(100)
-                try:
-                    prefix = screen.getch()
-                    direction = screen.getch() if prefix in (ord("["), ord("O")) else -1
-                finally:
-                    screen.timeout(-1)
-                key = {ord("A"): curses.KEY_UP, ord("B"): curses.KEY_DOWN}.get(direction, 27)
-            if key in (ord("q"), 27):
-                raise KeyboardInterrupt
-            if height < 14 or width < 50:
-                continue
-            if key == curses.KEY_UP:
-                selected = (selected - 1) % len(OPTIONS)
-            elif key == curses.KEY_DOWN:
-                selected = (selected + 1) % len(OPTIONS)
-            elif key in (10, 13, curses.KEY_ENTER):
-                return OPTIONS[selected]
-
-    return curses.wrapper(menu)
-
-
-def choose_all(image):
-    """Menus for all four slots."""
-    print("Choose a protocol and gyro on/off for each slot using Up/Down and Enter.")
-    print("Private USB gyro on other protocols requires a helper. Standard testers may not show it.")
-    return {slot: choose_profile(slot, FACTORY[slot]) for slot in FACTORY}
-
-
-def select_profiles(image, installed=None, choices=None):
-    if choices is None:
-        choices = choose_all(image)
+def select_profiles(image, installed, choices):
+    """The image for these choices. Custom builds take the revision after the installed one."""
     if choices == FACTORY:
-        print("Factory selection. Original firmware bytes and version preserved.")
         return profiles(image, choices, None)
     base = int.from_bytes(image[0x80:0x84], "little")
     current = int.from_bytes(installed[16:18], "little") if installed else 0
     revision = current - base * 100 + 1 if current in series(base) else 1
     if revision > 99:
         raise ValueError("Custom revision 99 is installed. No further revision is available in this series")
-    print(f"Custom build version {base // 100}.{base % 100}.{revision}")
-    image = profiles(image, choices, revision)
-    for slot, (protocol, motion) in choices.items():
-        kind = ("native gyro on" if motion else "native gyro off") if protocol == "Switch" else ("private USB gyro" if motion else "private gyro off")
-        print(f"  {slot}  {protocol}  {kind}")
-    return image
+    return profiles(image, choices, revision)
 
 
 def privileged(command):
-    subprocess.run((["sudo"] if os.geteuid() else []) + command, check=True)
+    with SUSPEND():
+        subprocess.run((["sudo"] if os.geteuid() else []) + command, check=True)
 
 
 SG_MAJOR = 21  # SCSI generic character devices, <linux/major.h>
@@ -231,7 +172,15 @@ def grant_access(path):
         os.close(held)
 
 
-def prepare_device():
+def ask_to_connect(reason):
+    print(reason)
+    print(*STEPS, sep="\n")
+    if input("Press Enter when it is connected (q to cancel): ").strip().lower() == "q":
+        raise SystemExit("Cancelled.")
+
+
+def prepare_device(wait=None):
+    wait = wait or ask_to_connect
     if not Path("/sys/module/sg").exists():
         print("Loading the controller's SCSI access module. Sudo may ask for your password.")
         privileged(["modprobe", "sg"])
@@ -245,9 +194,225 @@ def prepare_device():
                 continue
             return path
         except LoaderChanged as error:
-            print(error)
-            if input("Connect the controller in Set + A upgrade mode, then press Enter (q to cancel): ").strip().lower() == "q":
-                raise SystemExit("Cancelled.")
+            wait(str(error))
+
+
+def flash(source, choices, output=None, wait=None):
+    """Build and check the choices, then save them or flash them. Progress goes to stdout."""
+    image = select_profiles(source, None, choices)
+    validate_image(source, image)  # compiler and guard errors show before the controller is needed
+    print("Build checked: " + ("factory, original bytes" if choices == FACTORY else "custom profiles"))
+    if output:
+        with open(output, "xb") as file:
+            file.write(image)
+        print(f"Saved {output}: {version(image[0x70:0x84])}, sha256 {sha256(image).hexdigest()}")
+        return f"Saved {output} ({version(image[0x70:0x84])})"
+    path = prepare_device(wait)
+    fd = os.open(path, os.O_RDWR)
+    try:
+        installed = scsi(fd, F1)
+        if len(installed) != 20:
+            raise ValueError("Incomplete installed firmware reply")
+        print(f"Controller {path}: installed {version(installed)}")
+        if installed[:16] != source[0x70:0x80]:
+            raise ValueError("The updater's image ID differs from the controller's")
+        image = select_profiles(source, installed, choices)
+        validate_image(source, image)
+        print(f"Flashing {version(image[0x70:0x84])}, sha256 {sha256(image).hexdigest()}")
+        try:
+            write(image, fd=fd)
+        except (KeyboardInterrupt, OSError) as error:
+            raise SystemExit("Transfer interrupted and may be incomplete. Check upgrade-mode recovery before using the controller.") from error
+    finally:
+        os.close(fd)
+    print("Transfer finished. The controller restarts with the new firmware.")
+    return f"Flashed {version(image[0x70:0x84])}"
+
+
+def info():
+    path = prepare_device()
+    fd = os.open(path, os.O_RDWR)
+    try:
+        installed = scsi(fd, F1)
+        if len(installed) != 20:
+            raise ValueError("Incomplete installed firmware reply")
+        print(f"Controller {path}: installed {version(installed)}")
+        print("Factory slots (installed custom mappings cannot be read back):")
+        for slot, ids, name in SLOTS:
+            print(f"  {slot:6} {ids}  {name}")
+    finally:
+        os.close(fd)
+
+
+class Log:
+    """stdout inside the TUI: lines go to the log area, a carriage return rewrites the last line."""
+
+    def __init__(self):
+        self.lines, self.redraw = [""], lambda: None
+
+    def write(self, text):
+        for part in re.split(r"([\r\n])", text):
+            if part == "\n":
+                self.lines.append("")
+            elif part == "\r":
+                self.lines[-1] = ""
+            else:
+                self.lines[-1] += part
+        self.redraw()
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+def describe(protocol, gyro):
+    if protocol == "Switch":
+        return "native gyro" if gyro else "gyro zeroed, accel kept"
+    return "USB gyro, needs helper" if gyro else ""
+
+
+def read_key(screen):
+    key = screen.getch()
+    if key == 27:  # Escape alone, or an arrow sent as ESC [ A / ESC O A
+        screen.timeout(100)
+        try:
+            prefix = screen.getch()
+            final = screen.getch() if prefix in (ord("["), ord("O")) else -1
+        finally:
+            screen.timeout(-1)
+        key = {ord("A"): curses.KEY_UP, ord("B"): curses.KEY_DOWN,
+               ord("C"): curses.KEY_RIGHT, ord("D"): curses.KEY_LEFT}.get(final, 27)
+    return key
+
+
+def draw(screen, found, fw, row, choices, output, log, running):
+    """Firmware and mode rows, the expected result, keys, then the log. False if too small."""
+    screen.erase()
+    height, width = screen.getmaxyx()
+    if height < 20 or width < 64:
+        screen.addnstr(0, 0, "Enlarge the terminal to at least 64 x 20", max(width - 1, 0))
+        screen.refresh()
+        return False
+
+    def put(y, x, text, attr=curses.A_NORMAL):
+        screen.addnstr(y, x, text, width - 1 - x, attr)
+
+    path, image = found[fw]
+    base = int.from_bytes(image[0x80:0x84], "little")
+    put(0, 0, "GuliKit NS09 firmware", curses.A_BOLD)
+    rows = [("Firmware", version(image[0x70:0x84]), path.name, "")]
+    for slot, (protocol, gyro) in choices.items():
+        state = "factory" if (protocol, gyro) == FACTORY[slot] else "changed"
+        rows.append((f"{slot} mode", NAMES[protocol], f"gyro {'on ' if gyro else 'off'}  {describe(protocol, gyro)}", state))
+    for index, (label, value, extra, state) in enumerate(rows):
+        selected = index == row and not running
+        put(2 + index, 0, label)
+        put(2 + index, 12, f"{'<' if selected else ' '} {value:<12} {'>' if selected else ' '}",
+            curses.A_REVERSE if selected else curses.A_NORMAL)
+        put(2 + index, 30, f"{state:<8} {extra}" if index else extra)
+    if choices == FACTORY:
+        result = f"factory {version(image[0x70:0x84])}, original bytes"
+    elif output:
+        result = f"custom {base // 100}.{base % 100}.1"
+    else:
+        result = f"custom {base // 100}.{base % 100}.N, N = installed custom build + 1, else 1"
+    put(8, 0, "Result")
+    put(8, 12, result)
+    keys = "Up/Down row  Left/Right change  g gyro  r factory  " + ("Enter save" if output else "Enter flash") + "  q quit"
+    put(9, 0, "q cancels while waiting for the controller" if running else keys, curses.A_DIM)
+    screen.hline(10, 0, curses.ACS_HLINE, width - 1)
+    for y, line in enumerate(log.lines[-(height - 11):], 11):
+        put(y, 0, line)
+    screen.refresh()
+    return True
+
+
+def app(screen, found, output):
+    """One screen: choose firmware and the four modes, then save or flash with the log below."""
+    global SUSPEND
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
+    screen.keypad(True)
+    fw, row, choices, log = len(found) - 1, 0, dict(FACTORY), Log()
+    while True:
+        fits = draw(screen, found, fw, row, choices, output, log, False)
+        key = read_key(screen)
+        if key in (ord("q"), 27):
+            raise KeyboardInterrupt
+        if not fits or key == curses.KEY_RESIZE:
+            continue
+        if key == curses.KEY_UP:
+            row = (row - 1) % 5
+        elif key == curses.KEY_DOWN:
+            row = (row + 1) % 5
+        elif key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+            step = 1 if key == curses.KEY_RIGHT else -1
+            if row == 0:
+                fw = (fw + step) % len(found)
+            else:
+                slot = PROTOCOLS[row - 1]
+                protocol, gyro = choices[slot]
+                choices[slot] = (PROTOCOLS[(PROTOCOLS.index(protocol) + step) % len(PROTOCOLS)], gyro)
+        elif key in (ord("g"), ord("G")) and row:
+            slot = PROTOCOLS[row - 1]
+            choices[slot] = (choices[slot][0], not choices[slot][1])
+        elif key in (ord("r"), ord("R")):
+            choices = dict(FACTORY)
+        elif key in (10, 13, curses.KEY_ENTER):
+            break
+    log.redraw = lambda: draw(screen, found, fw, row, choices, output, log, True)
+    waited = []
+
+    def wait(reason):
+        if not waited:
+            print(*STEPS, sep="\n")
+            print("Waiting for the controller...")
+        elif not reason.startswith("No loader found") and reason != waited[-1]:
+            print(reason)
+        waited.append(reason)
+        screen.timeout(500)
+        try:
+            key = screen.getch()
+        finally:
+            screen.timeout(-1)
+        if key in (ord("q"), 27):
+            raise SystemExit("Cancelled.")
+
+    @contextlib.contextmanager
+    def terminal_for_sudo():
+        curses.def_prog_mode()
+        curses.endwin()
+        sys.__stdout__.write("\nSudo asks for your password to reach the controller.\n")
+        sys.__stdout__.flush()
+        try:
+            yield
+        finally:
+            curses.reset_prog_mode()
+            log.redraw()
+
+    SUSPEND, failure = terminal_for_sudo, None
+    with contextlib.redirect_stdout(log):
+        try:
+            outcome = flash(found[fw][1], choices, output, wait)
+        except subprocess.CalledProcessError:
+            failure = SystemExit("System access command failed. Flashing did not start.")
+        except KeyboardInterrupt:
+            failure = SystemExit("Cancelled.")
+        except SystemExit as error:
+            failure = error
+        except (OSError, ValueError, EOFError, curses.error, zipfile.BadZipFile, zlib.error) as error:
+            failure = SystemExit(str(error))
+        finally:
+            SUSPEND = contextlib.nullcontext
+        print(f"\n{failure.code if failure else outcome}")
+        print("Press any key to exit.")
+    screen.timeout(-1)
+    screen.getch()
+    if failure:
+        raise failure
+    return outcome
 
 
 def main(argv):
@@ -258,55 +423,16 @@ def main(argv):
     args = parser.parse_args(argv)
     if args.info and (args.updater or args.output):
         parser.error("--info cannot be combined with an updater or --output")
+    if args.info:
+        return info()
     if args.output and Path(args.output).exists():
         raise FileExistsError(f"Output already exists: {args.output}")
-    updater = args.updater
-    if not args.info and not updater:
-        updater = newest_updater()
-        if updater is None:
-            updater = input(f"No updater in {UPDATERS}. GuliKit updater file (.exe or .zip): ").strip()
-            if not updater:
-                raise ValueError("An updater file is required")
-    image = None
-    if updater:
-        image = load_updater(updater)
-        source = image
-        print(f"{updater}: GuliKit image {version(image[0x70:0x84])}, all checksums OK, "
-              f"sha256 {sha256(image).hexdigest()}")
-        choices = choose_all(image)
-        if args.output:
-            image = select_profiles(image, None, choices)
-            validate_image(source, image)
-            print(f"Selected image {version(image[0x70:0x84])}, sha256 {sha256(image).hexdigest()}")
-            with open(args.output, "xb") as output:
-                output.write(image)
-            return print(f"Saved {args.output}.")
-        print("Selection done. Flashing starts as soon as the controller is found in upgrade mode "
-              "(off, USB cable in, hold Set + A).")
-    path = prepare_device()
-    fd = os.open(path, os.O_RDWR)
-    try:
-        installed = scsi(fd, F1)
-        if len(installed) != 20:
-            raise ValueError("Incomplete installed firmware reply")
-        print(f"Controller {path}: installed {version(installed)}")
-        if image is None:
-            print("Factory slots (installed custom mappings cannot be read back):")
-            for slot, ids, name in SLOTS:
-                print(f"  {slot:6} {ids}  {name}")
-            return
-        if installed[:16] != image[0x70:0x80]:
-            raise ValueError("The updater's image ID differs from the controller's")
-        image = select_profiles(image, installed, choices)
-        validate_image(source, image)
-        print(f"Flashing {version(image[0x70:0x84])}, sha256 {sha256(image).hexdigest()}")
-        try:
-            write(image, fd=fd)
-        except (KeyboardInterrupt, OSError) as error:
-            raise SystemExit("Transfer interrupted and may be incomplete. Check upgrade-mode recovery before using the controller.") from error
-    finally:
-        os.close(fd)
-    print("Transfer finished. Check the controller after it restarts.")
+    found = [(Path(args.updater), load_updater(args.updater))] if args.updater else available()
+    if not found:
+        raise ValueError(f"No verified GuliKit updater in {UPDATERS}. Put the downloaded zip there, see README.")
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ValueError("firmware.py needs an interactive terminal")
+    print(curses.wrapper(app, found, args.output))
 
 
 if __name__ == "__main__":

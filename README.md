@@ -52,42 +52,61 @@ On the stock NS09, holding Mode cycled X → A → D → Switch. Switch exposed 
 
 ## GuliKit firmware: `firmware.py`
 
-Put GuliKit's updater downloads into `updaters/` next to `firmware.py`, unchanged as downloaded:
+Put GuliKit's updater downloads into `updaters/` next to `firmware.py`, unchanged:
 
-| File | Version | Use |
-|---|---|---|
-| `updaters/GuliKit_KingKong2_NS08_NS09_V1.19.zip` | 1.19 | factory or custom profiles |
-| `updaters/NS09_V1.18.zip` | 1.18 | factory 1.18 only |
+| File | Version |
+|---|---|
+| `updaters/GuliKit_KingKong2_NS08_NS09_V1.19.zip` | 1.19 |
+| `updaters/NS09_V1.18.zip` | 1.18 |
 
-Git ignores `updaters/`, so the vendor files are never committed. Any name works. `firmware.py` uses every verified `.exe` or `.zip` in the folder and picks the newest. Without one there, it asks for a path.
+Git ignores `updaters/`. Any file name works. Only verified updaters show up.
 
-Run `python3 firmware.py` for the complete selection and flashing flow. It takes the newest updater from `updaters/`, shows the four slot menus to choose a protocol and gyro setting, then waits for the controller in upgrade mode, reads the installed version and flashes automatically. No controller is needed until the menus are done. It requests sudo for the `sg` module or access to the detected loader node only when needed. Enter passwords at sudo's terminal prompt.
+### Flash
+
+1. Run `python3 firmware.py`. It opens one screen with a Firmware row and the four mode rows.
+2. Choose the firmware and each mode's type and gyro (keys below). No controller is needed yet.
+3. Press Enter. The build is checked, then the screen waits for the controller.
+4. Put the controller into upgrade mode:
+   1. Turn the controller off.
+   2. Connect it to this computer with the USB cable.
+   3. Hold Set + A until the screen shows the controller.
+5. If sudo asks, enter your password. The screen steps aside for the prompt and comes back.
+6. Flashing starts by itself. The log below the rows shows progress and the result. Press any key to exit.
+
+Loader error 7 means this upgrade-mode session was already used. Double-click Mode to leave it, then start again at step 4.
+
+| Key | Action |
+|---|---|
+| Up / Down | Move between the Firmware row and the mode rows |
+| Left / Right | Firmware row: other updater. Mode row: Switch Pro, Xbox 360, Android, DirectInput |
+| g | Gyro on or off for the selected mode |
+| r | Back to factory choices |
+| Enter | Flash, or save with `--output` |
+| q / Escape | Quit without writing. While waiting for the controller: cancel |
 
 ```sh
-python3 firmware.py                    # newest updater from updaters/, profiles, automatic flashing
-python3 firmware.py GuliKit_V1.19.zip  # use this updater directly
+python3 firmware.py                    # one screen: firmware, modes, flash
+python3 firmware.py GuliKit_V1.19.zip  # only this updater
+python3 firmware.py --output selected.fot  # same screen, Enter saves, no controller needed
 python3 firmware.py --info             # installed version only
-python3 firmware.py GuliKit_V1.19.zip --output selected.fot  # build only, no controller required
 python3 test_firmware.py UPDATER...    # offline: image found and checked, damaged copy refused
-python3 test_profiles.py V1.18.exe V1.19.exe  # offline profile and factory-image checks
-python3 test_easy_flash.py V1.19.exe   # simulated device access, sudo and automatic flashing
-python3 test_terminal.py               # offline curses menu in a pseudoterminal
-python3 test_flash_guard.py V1.19.exe  # offline, unsafe inputs and unexpected changes never reach the writer (run make overlays first)
+python3 test_profiles.py V1.18.exe V1.19.exe  # offline profile and factory-image checks, both versions
+python3 test_easy_flash.py V1.19.exe   # simulated device access, sudo and flashing
+python3 test_terminal.py               # the real screen in a pseudoterminal, controller mocked
+python3 test_flash_guard.py V1.19.exe  # unsafe inputs and unexpected changes never reach the writer (make overlays first)
 ```
 
-Each slot opens a menu with eight entries. These are Switch Pro, Xbox 360, Android and DirectInput, each with gyro on or off. Up and Down move the highlight and Enter selects it. Pressing q or Escape cancels before any image is built or written, and curses restores the terminal settings. The menu needs an interactive terminal of at least 50 × 14 characters. Pairing storage stays with the physical slot. Bluetooth transports and hardware reconnections still require testing.
+The screen needs at least 64 × 20 characters. Each mode row shows its type, gyro on or off, `factory` or `changed`, and a short gyro note. The Result row shows what Enter builds. Pairing storage stays with the physical mode. Bluetooth transports and hardware reconnections still require testing.
 
-Switch Pro uses digital triggers. With gyro on it sends the stock native motion data. With gyro off the firmware writes zeros to all three gyro samples in each native report `0x30` and keeps acceleration, controls and the motion descriptor. The gyro capability declaration is not removed, so a host may still list gyro support. Xbox 360, Android and DirectInput have no native gyro. For these protocols gyro on enables the private USB read described under [Independent read](#independent-read), and gyro off leaves it disabled. The private read requires a compatible helper and is not automatically visible in game controller testers.
+Switch Pro uses digital triggers. With gyro on it sends the stock native motion data. With gyro off the firmware writes zeros to all three gyro samples in each native report `0x30` and keeps acceleration, controls and the motion descriptor. The gyro capability declaration is not removed, so a host may still list gyro support. Xbox 360, Android and DirectInput have no native gyro. For these, gyro on enables the private USB read described under [Independent read](#independent-read). That read needs a compatible helper and is not visible in game controller testers.
 
-The defaults are the factory mappings, Switch → Switch Pro with native gyro, X → Xbox 360, A → Android and D → DirectInput, with private gyro off. Each menu opens on its slot's factory entry. With the V1.18 updater the menus are skipped and the program asks once whether to use factory V1.18. Press Enter in all four menus to generate the **exact original firmware** for V1.18 or V1.19, including its version, both headers, settings and every checksum. This path returns the verified original container without compiling or re-encoding. No custom build number is applied. With a ready compatible controller, flashing starts automatically after the last selection, as with custom choices.
+Factory choices in every mode give the **exact original firmware** of the chosen version, V1.18 or V1.19, byte for byte and without compiling. Any other choice builds a custom image on that version, numbered 1.18.1–1.18.99 or 1.19.1–1.19.99. The number is the installed custom build of the same series plus one, otherwise 1, so the loader never declines it as identical. It stops at 99 without wrapping. `--output` uses 1 because no controller is read. All hook sites are byte-identical in stock V1.18 and V1.19. The routines go into blank padding at 0x43e40 (V1.18) or 0x44040 (V1.19). The fixed gyro and all-Switch builds stay available through `loader.py`.
 
-Any other choice, including Switch Pro with gyro off, produces a custom V1.19 image and requires the V1.19 updater. The program automatically selects revision 1 when starting from stock, or the next revision after the installed custom build. It stops at revision 99 without wrapping. Build-only mode uses revision 1 because no device version is read. The builder checks the exact stock code hash, compiles the chosen routing and refreshes the numbered metadata. Existing fixed gyro and all-Switch builds stay available through `loader.py`.
+Before saving or flashing a custom image, `firmware.py` decodes it again and checks every CRC, the product ID and the version series. Decoded code may differ from stock only in the profile hooks and in that padding (V1.18 0x43e40–0x44000, V1.19 0x44040–0x44200). Resources must be identical. In the settings area only the installed version and its balancing byte may change. The complete image must also equal a fresh numbered rebuild from the stock container and the checked code. An image with valid CRCs that fails any of these checks is refused. The checks do not show that a custom image boots or behaves correctly. Custom mappings have passed offline tests only.
 
-Before saving or flashing a custom image, `firmware.py` decodes it again and checks every CRC, the product ID and the revision range. Decoded code may differ from stock only in the profile hooks and in the padding at 0x44040–0x44200. Resources must be identical. In the settings area only the installed version and its balancing byte may change. The complete image must also equal a fresh numbered rebuild from the stock container and the checked code. An image with valid CRCs that fails any of these checks is refused. The checks do not show that a custom image boots or behaves correctly. Hardware testing of custom mappings is deferred, and they have passed offline tests only.
+The updater must be GuliKit's `.exe` or downloaded `.zip`. Both the updater EXE and the FOT image inside it are pinned by SHA-256 to the stock V1.18 or V1.19 image listed under [Reproduce](#reproduce). Sparse overlays, raw FOT files, unknown sources and modified or corrupted images are refused before any device access. A newer GuliKit release must be analyzed and verified before its fingerprint is added. The lower-level reader in `cpu1.py` still recognizes any container with a FOT tag and valid checksums. That does not make it eligible for flashing. The program refuses a different product ID. **Enter starts flashing as soon as the controller is found, with no second confirmation.** Sudo failure, invalid images, disconnection and loader errors stop the operation and show in the log. For access, the program holds the loader node with an `O_PATH` descriptor, checks that it is still the same SCSI generic device and lets sudo `chown` that held node through `/proc`, so a node replaced in between is never changed. Device access lasts until that USB node is removed. The same open device handle is used for the version read and write.
 
-The updater must be GuliKit's `.exe` or downloaded `.zip`. Both the updater EXE and the FOT image inside it are pinned by SHA-256. The program accepts the image only if it matches the stock V1.18 or V1.19 image listed under [Reproduce](#reproduce). Sparse overlays, raw FOT files, unknown sources and modified or corrupted images are refused before any device access. A newer GuliKit release must be analyzed and verified before its fingerprint is added. The lower-level reader in `cpu1.py` still recognizes any container with a FOT tag and valid checksums. That recognition does not make a container eligible for flashing. The program refuses a different product ID. **Finishing the profile selection starts flashing, with no second confirmation.** If the loader is missing, it asks you to connect the controller in Set + A mode and retry or cancel. Sudo failure, invalid images, disconnection and loader errors stop the operation. For access, the program holds the loader node with an `O_PATH` descriptor, checks that it is still the same SCSI generic device and lets sudo `chown` that held node through `/proc`, so a node replaced in between is never changed. Device access lasts until that USB node is removed. The same open device handle is used for the version read and write.
-
-The `--output` option only builds. It applies the same checks, saves a new file without accessing a device and refuses to overwrite an existing file. Reading or saving factory firmware requires Python 3. Custom builds also require the stock CPU1 V1.19 updater, Clang with RV32IMC and LLD. Installed custom mappings cannot be read back through the loader. An identical image may be declined by the loader with status 1. This program never inserts a downgrade automatically.
+`--output` only builds. It applies the same checks, saves a new file without accessing a device and refuses to overwrite an existing file. Factory firmware needs Python 3 only. Custom builds also need Clang with RV32IMC and LLD. Installed custom mappings cannot be read back through the loader. This program never inserts a downgrade automatically.
 
 ## Reproduce
 

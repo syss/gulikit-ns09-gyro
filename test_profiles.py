@@ -12,11 +12,11 @@ from loader import version
 from verify import Machine, MODES, check_update
 
 
-def cli(updater, choices, extra=()):
-    with (patch.object(firmware, "choose_profile", side_effect=choices),
-          patch("builtins.input", side_effect=AssertionError("unexpected question")),
+def cli(fot, choices, output=None):
+    """firmware.flash as the TUI calls it after Enter, without questions."""
+    with (patch("builtins.input", side_effect=AssertionError("unexpected question")),
           contextlib.redirect_stdout(io.StringIO())):
-        firmware.main([updater, *extra])
+        return firmware.flash(fot, dict(choices), output and str(output))
 
 
 for updater in sys.argv[1:]:
@@ -25,10 +25,10 @@ for updater in sys.argv[1:]:
         assert cpu1.profiles(fot, cpu1.FACTORY, None) == fot
         with tempfile.TemporaryDirectory() as folder, patch.object(firmware, "find", side_effect=AssertionError("device access")):
             out = Path(folder, "stock.fot")
-            cli(updater, list(cpu1.FACTORY.values()), ["--output", str(out)])
+            cli(fot, cpu1.FACTORY, out)
             assert out.read_bytes() == fot
             try:
-                cli(updater, list(cpu1.FACTORY.values()), ["--output", str(out)])
+                cli(fot, cpu1.FACTORY, out)
             except FileExistsError:
                 pass
             else:
@@ -100,7 +100,6 @@ for updater in sys.argv[1:]:
     # Default factory mapping plus private gyro on X, followed by automatic flashing.
     expected = dict(cpu1.FACTORY)
     expected["X"] = ("X", True)
-    answers = list(expected.values())
     built = cpu1.profiles(fot, expected, 1)
     with (patch.object(firmware, "prepare_device", return_value="/dev/mock"),
           patch.object(firmware.os, "access", return_value=True),
@@ -108,11 +107,11 @@ for updater in sys.argv[1:]:
           patch.object(firmware, "scsi", return_value=fot[0x70:0x84]),
           patch.object(firmware, "profiles", return_value=built),
           patch.object(firmware, "write") as write):
-        cli(updater, answers)
+        cli(fot, expected)
         write.assert_called_once_with(built, fd=42)
     with tempfile.TemporaryDirectory() as folder, patch.object(firmware, "find", side_effect=AssertionError("device access")):
         target = Path(folder, "custom.fot")
-        cli(updater, answers, ["--output", str(target)])
+        cli(fot, expected, target)
         assert target.read_bytes() == built
     print("PASS custom CLI save, selection serialization and automatic flash", series)
     other = 11905 if fot[0x80] == 118 else 11805  # a custom build of the other version
@@ -128,9 +127,10 @@ with tempfile.TemporaryDirectory() as folder:
     Path(folder, "junk.zip").write_bytes(b"not a zip")
     Path(folder, "raw.fot").write_bytes(cpu1.container(sys.argv[-1]))
     with patch.object(firmware, "UPDATERS", Path(folder)):
-        best = firmware.newest_updater()
+        found = firmware.available()
     newest = max(cpu1.container(u)[0x80:0x84] for u in sys.argv[1:])
-    assert best and firmware.load_updater(best)[0x80:0x84] == newest, best
+    assert [image for _, image in found] == sorted((cpu1.container(u) for u in sys.argv[1:]), key=lambda i: i[0x80:0x84][::-1])
+    assert found[-1][1][0x80:0x84] == newest, [path for path, _ in found]
     with patch.object(firmware, "UPDATERS", Path(folder, "empty")):
-        assert firmware.newest_updater() is None
-print("PASS newest verified updater in updaters/ is picked, junk and raw images skipped")
+        assert firmware.available() == []
+print("PASS updaters/ lists every verified updater oldest first, junk and raw images skipped")

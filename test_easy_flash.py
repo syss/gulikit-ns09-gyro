@@ -17,13 +17,12 @@ from cpu1 import FACTORY, container
 stock = container(sys.argv[1])
 
 
-def run(args, answers, installed=stock[0x70:0x84], forbid_write=False):
-    """Simulated firmware.main: the descriptor must be closed on success and on error alike.
+def run(args, installed=stock[0x70:0x84], forbid_write=False):
+    """Simulated flash of the factory choices, or main(args) when args are given.
+    The descriptor must be closed on success and on error alike.
     forbid_write makes any write attempt raise AssertionError, which callers do not catch."""
     refused = AssertionError("write attempted") if forbid_write else None
-    with (patch("builtins.input", side_effect=answers),
-          patch.object(firmware, "UPDATERS", Path("/nonexistent-updaters")),
-          patch.object(firmware, "choose_profile", side_effect=list(FACTORY.values())),
+    with (patch("builtins.input", side_effect=AssertionError("unexpected question")),
           patch.object(firmware, "prepare_device", return_value="/dev/sg3"),
           patch.object(firmware.os, "open", return_value=43),
           patch.object(firmware.os, "close") as close,
@@ -31,7 +30,7 @@ def run(args, answers, installed=stock[0x70:0x84], forbid_write=False):
           patch.object(firmware, "write", side_effect=refused) as write,
           contextlib.redirect_stdout(io.StringIO()) as output):
         try:
-            firmware.main(args)
+            firmware.main(args) if args else firmware.flash(stock, dict(FACTORY))
         finally:
             close.assert_called_once_with(43)
             if forbid_write:
@@ -39,44 +38,30 @@ def run(args, answers, installed=stock[0x70:0x84], forbid_write=False):
         return write, output.getvalue()
 
 
-write, _ = run([], [sys.argv[1]])
+write, _ = run([])
 write.assert_called_once_with(stock, fd=43)
-write, _ = run(["--info"], [], forbid_write=True)
+write, _ = run(["--info"], forbid_write=True)
 write.assert_not_called()
 for reply in (b"short", bytes(20)):
     try:
-        run([sys.argv[1]], [], reply, forbid_write=True)
+        run([], reply, forbid_write=True)
     except ValueError:
         pass
     else:
         raise AssertionError("invalid device accepted")
-events = []
-with (patch.object(firmware, "choose_profile", side_effect=lambda slot, default: events.append("menu") or default),
-      patch.object(firmware, "prepare_device", side_effect=lambda: events.append("device") or "/dev/sg3"),
-      patch.object(firmware.os, "open", return_value=43), patch.object(firmware.os, "close"),
-      patch.object(firmware, "scsi", return_value=stock[0x70:0x84]),
-      patch.object(firmware, "write") as write,
-      contextlib.redirect_stdout(io.StringIO())):
-    firmware.main([sys.argv[1]])
-assert events == ["menu"] * 4 + ["device"], events
-write.assert_called_once_with(stock, fd=43)
-print("PASS (simulated) all four menus come before the controller is needed")
-print("PASS (simulated) no-argument factory selection flashes automatically, info reads only, "
+print("PASS (simulated) factory choices flash automatically, info reads only, "
       "invalid devices refused before any write, descriptor closed on every path")
 
 for current, expected in ((119, 1), (118, 1), (11805, 1), (11901, 2), (11998, 99)):
     installed = stock[0x70:0x80] + current.to_bytes(4, "little")
     choices = dict(FACTORY)
     choices["X"] = ("X", True)
-    with (patch.object(firmware, "choose_profile", side_effect=list(choices.values())),
-          patch.object(firmware, "profiles", return_value=stock) as build,
-          contextlib.redirect_stdout(io.StringIO())):
-        firmware.select_profiles(stock, installed)
+    with patch.object(firmware, "profiles", return_value=stock) as build:
+        firmware.select_profiles(stock, installed, choices)
         build.assert_called_once_with(stock, choices, expected)
-with (patch.object(firmware, "choose_profile", side_effect=list(choices.values())),
-      patch.object(firmware, "profiles") as build):
+with patch.object(firmware, "profiles") as build:
     try:
-        firmware.select_profiles(stock, stock[0x70:0x80] + (11999).to_bytes(4, "little"))
+        firmware.select_profiles(stock, stock[0x70:0x80] + (11999).to_bytes(4, "little"), choices)
     except ValueError:
         pass
     else:
