@@ -52,6 +52,22 @@ On the stock NS09, holding Mode cycled X → A → D → Switch. Switch exposed 
 
 ## GuliKit firmware: `firmware.py`
 
+### Requirements
+
+| Needed | For | Install on Debian or Ubuntu |
+|---|---|---|
+| Linux | USB access to the controller's loader through SCSI generic (`sg`) | |
+| Python 3.10 or newer | the program; standard library only, including `curses` | `sudo apt install python3` |
+| Clang and LLD | custom choices only; factory firmware works without them | `sudo apt install clang lld` |
+| sudo rights | loading the `sg` module and opening the controller's device; asked only when needed | |
+| Terminal of at least 80 × 20 characters | the screen | |
+| USB cable | flashing | |
+| GuliKit updater `.zip` or `.exe` | the firmware itself; see below | |
+
+Other distributions name the packages `clang` and `lld` as well. Clang must include the RISC-V target, which standard builds do. The tests need more; see [Reproduce](#reproduce).
+
+### Updaters
+
 Put GuliKit's updater downloads into `updaters/` next to `firmware.py`, unchanged:
 
 | File | Version |
@@ -60,6 +76,47 @@ Put GuliKit's updater downloads into `updaters/` next to `firmware.py`, unchange
 | `updaters/NS09_V1.18.zip` | 1.18 |
 
 Git ignores `updaters/`. Any file name works. Only verified updaters show up.
+
+### Screen
+
+Choosing: the X mode row is selected and set to Switch Pro, so gyro switched on.
+
+```text
+GuliKit NS09 firmware
+
+Firmware      1.19            GuliKit_KingKong2_NS08_NS09_V1.19.zip
+Switch mode   Switch Pro      factory  gyro on   native gyro
+X mode      < Switch Pro   >  changed  gyro on   native gyro
+A mode        Android         factory  gyro off
+D mode        DirectInput     factory  gyro off
+
+Result      custom 1.19.N, N = installed custom build + 1, else 1
+Up/Down row  Left/Right change  g gyro  r factory/back  Enter flash  q quit
+───────────────────────────────────────────────────────────────────────────────
+```
+
+After Enter: the build is checked and the log below the line shows the upgrade-mode steps.
+
+```text
+GuliKit NS09 firmware
+
+Firmware      1.19            GuliKit_KingKong2_NS08_NS09_V1.19.zip
+Switch mode   Switch Pro      factory  gyro on   native gyro
+X mode        Switch Pro      changed  gyro on   native gyro
+A mode        Android         factory  gyro off
+D mode        DirectInput     factory  gyro off
+
+Result      custom 1.19.N, N = installed custom build + 1, else 1
+q cancels while waiting for the controller
+───────────────────────────────────────────────────────────────────────────────
+Build checked: custom profiles
+Put the controller into upgrade mode:
+  1. Turn the controller off.
+  2. Connect it to this computer with the USB cable.
+  3. Hold Set + A until it shows up here.
+  Loader error 7 earlier? Double-click Mode, then start again at 1.
+Waiting for the controller...
+```
 
 ### Flash
 
