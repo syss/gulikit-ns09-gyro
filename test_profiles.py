@@ -12,8 +12,8 @@ from loader import version
 from verify import Machine, MODES, check_update
 
 
-def cli(updater, answers, extra=()):
-    with patch("builtins.input", side_effect=answers), contextlib.redirect_stdout(io.StringIO()):
+def cli(updater, choices, extra=()):
+    with patch.object(firmware, "choose_profile", side_effect=choices), contextlib.redirect_stdout(io.StringIO()):
         firmware.main([updater, *extra])
 
 
@@ -23,10 +23,12 @@ for updater in sys.argv[1:]:
         assert cpu1.profiles(fot, cpu1.FACTORY, None) == fot
         with tempfile.TemporaryDirectory() as folder, patch.object(firmware, "find", side_effect=AssertionError("device access")):
             out = Path(folder, "stock.fot")
-            cli(updater, [""] * 7, ["--output", str(out)])
+            # V1.18 gives factory firmware only, so its menus must not appear.
+            factory = list(cpu1.FACTORY.values()) if fot[0x80] == 119 else AssertionError("V1.18 menu shown")
+            cli(updater, factory, ["--output", str(out)])
             assert out.read_bytes() == fot
             try:
-                cli(updater, [""] * 7, ["--output", str(out)])
+                cli(updater, list(cpu1.FACTORY.values()), ["--output", str(out)])
             except FileExistsError:
                 pass
             else:
@@ -78,7 +80,22 @@ for updater in sys.argv[1:]:
     check_update(stock, fot, image, True)
     check_update(code, image, fot, True)
     print("PASS mixed profiles, per-slot gyro on/off, transitions and original loader header decisions")
-    for choices in ({}, {**mixed, "D": ("bad", True)}, {**mixed, "X": ("Switch", False)}):
+    disabled = cpu1.profiles(fot, {s: ("Switch", False) for s in cpu1.FACTORY}, 6)
+    firmware.validate_image(fot, disabled)
+    disabled_code, _ = cpu1.check(disabled)
+    for slot in cpu1.FACTORY:
+        trial, reference = Machine(disabled_code), Machine(stock)
+        trial.select(slot, "Switch")
+        reference.select("Switch")
+        for rates in ((120, -240, 360), (-300, 400, -500)):
+            report = trial.report("Switch", bytes(11), rates)
+            expected = bytearray(reference.report("Switch", bytes(11), rates))
+            for start in (19, 31, 43):
+                expected[start:start + 6] = bytes(6)
+            assert report == expected
+            trial.motion(False)
+    print("PASS Switch gyro off in every slot clears all gyro samples, preserves acceleration and controls")
+    for choices in ({}, {**mixed, "D": ("bad", True)}, {**mixed, "X": ("Switch", "off")}):
         try:
             cpu1.profiles(fot, choices, 4)
         except ValueError:
@@ -86,9 +103,9 @@ for updater in sys.argv[1:]:
         else:
             raise AssertionError("invalid mapping accepted")
     # Default factory mapping plus private gyro on X, followed by automatic flashing.
-    answers = ["", "", "y", "", "", "", ""]
     expected = dict(cpu1.FACTORY)
     expected["X"] = ("X", True)
+    answers = list(expected.values())
     built = cpu1.profiles(fot, expected, 1)
     with (patch.object(firmware, "prepare_device", return_value="/dev/mock"),
           patch.object(firmware.os, "access", return_value=True),

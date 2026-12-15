@@ -53,6 +53,12 @@ resume_a:
 #endif
 resume_d:
 
+#ifdef CUSTOM
+.org 0x16bdc
+    j native_gyro
+    nop
+native_resume:
+#endif
 .org ROUTINES
 #ifdef CUSTOM
 select_profile:
@@ -173,3 +179,38 @@ stock:
     j resume_string
 reject:
     j unsupported
+
+#ifdef CUSTOM
+native_gyro:
+    lui t0, 0x11
+    lbu t1, 722(t0)
+    li t2, NATIVE_MASK
+    srl t2, t2, t1
+    andi t2, t2, 1
+    bnez t2, native_on
+    /* Copy acceleration, clear all three gyro samples in report 0x30. */
+    li t1, 12
+    sb t1, 73(t0)
+    addi t1, t0, 768
+    addi t0, t0, 74
+    li t2, 0
+    li t3, 12
+    li t4, 6
+    li t5, 36
+1:
+    remu a4, t2, t3
+    li a5, 0
+    bgeu a4, t4, 2f
+    lbu a5, 0(t1)
+2:
+    sb a5, 0(t0)
+    addi t1, t1, 1
+    addi t0, t0, 1
+    addi t2, t2, 1
+    bne t2, t5, 1b
+    ret
+native_on:
+    lui a4, 0x11
+    addi a5, a4, 60
+    j native_resume
+#endif

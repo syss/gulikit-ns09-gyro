@@ -9,6 +9,7 @@ from pathlib import Path
 from struct import pack_into, unpack_from
 
 CODE119 = "5674e2180b6dcf5b5161e77f8ab3e7e9e50d93e136fbe9ead4e4466602e48b91"
+PROFILE_SOURCE = "84c014afc2bc2f6b23396864d88659753d44658d923f88daa0ce1920e3d18a46"
 REVISIONS = range(11901, 12000)  # 1.19.1 through 1.19.99
 # Stock XCOD SHA-256 -> overlay, routine offset, verified overlay SHA-256.
 OVERLAYS = {
@@ -145,8 +146,8 @@ def profiles(fot, choices, revision):
     if set(choices) != set(FACTORY):
         raise ValueError("Select all four physical profiles")
     for protocol, motion in choices.values():
-        if protocol not in FACTORY or type(motion) is not bool or protocol == "Switch" and not motion:
-            raise ValueError("Invalid protocol or motion choice. Switch includes native gyro")
+        if protocol not in FACTORY or type(motion) is not bool:
+            raise ValueError("Invalid protocol or motion choice")
     check(fot)
     if choices == FACTORY:
         return fot
@@ -159,18 +160,26 @@ def profiles(fot, choices, revision):
     selectors = {"Switch": 6, "X": 3, "A": 1, "D": 2}
     definitions = ["-DV119", "-DCUSTOM"]
     mask = 0
+    native_mask = 0
     for slot, (protocol, motion) in choices.items():
         usb, bt = identities[protocol]
         definitions += [f"-DUSB_{slot.upper()}={usb}", f"-DBT_{slot.upper()}={bt}",
                         f"-DFLAG_{slot.upper()}={int(protocol == 'X')}"]
         if motion and protocol != "Switch":
             mask |= 1 << selectors[slot]
+        if motion and protocol == "Switch":
+            native_mask |= 1 << selectors[slot]
     definitions.append(f"-DMOTION_MASK={mask}")
+    definitions.append(f"-DNATIVE_MASK={native_mask}")
+    source = Path(__file__).with_name("gyro.S")
+    assembly = source.read_bytes()
+    if sha256(assembly).hexdigest() != PROFILE_SOURCE:
+        raise ValueError("Unverified profile assembly source")
     result = subprocess.run(["clang", *definitions, "--target=riscv32", "-march=rv32imc",
                              "-mabi=ilp32", "-nostdlib", "-fuse-ld=lld",
                              "-Wl,--image-base=0,-Ttext=0,--no-relax,--oformat=binary",
-                             "-o", "/dev/stdout", str(Path(__file__).with_name("gyro.S"))],
-                            capture_output=True)
+                             "-o", "/dev/stdout", "-x", "assembler-with-cpp", "-"],
+                            input=assembly, capture_output=True)
     if result.returncode:
         raise ValueError(f"Profile compiler failed: {result.stderr.decode(errors='replace')}")
     overlay = result.stdout
@@ -179,6 +188,7 @@ def profiles(fot, choices, revision):
     patched = bytearray(code)
     patched[0x7474:0x747c] = overlay[0x7474:0x747c]
     patched[0x15b04:0x15b06] = overlay[0x15b04:0x15b06]
+    patched[0x16bdc:0x16be2] = overlay[0x16bdc:0x16be2]
     for at, end in [(n, n + 4) for n in (0xfa50, 0x15b10, 0x15b48, 0x15b76, 0x15b94)] + [(0x44040, len(overlay))]:
         patched[at:end] = overlay[at:end]
     return numbered(fot, patched, revision)

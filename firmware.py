@@ -9,43 +9,149 @@ Upgrade mode: pad off, USB cable in, hold Set + A. Sudo is requested when needed
 Factory selections reproduce the original image exactly.
 """
 import argparse
+import curses
 import os
 import re
+import stat
 import subprocess
 import sys
+import zipfile
+import zlib
 from hashlib import sha256
 from pathlib import Path
 
-from cpu1 import FACTORY, REVISIONS, container, profiles
+from cpu1 import FACTORY, REVISIONS, check, container, numbered, profiles
 from loader import F1, find, scsi, version, write
 
 # The four slots of GuliKit's firmware, for reference.
 SLOTS = (("Switch", "057e:2009", "Switch Pro Controller"), ("X", "045e:028e", "Xbox 360 (XInput)"),
          ("A", "0079:181c", "Android"), ("D", "0079:0122", "Windows"))
+STOCK_IMAGES = {
+    "a8c554511f5e8bf923f5f8fadb51ca30f6f10bc12e901f6ae04c1d15530ebb2f",
+    "77892b54d15fcfdd128e6026a1299a14ed4aab0933636b1378bb9e8a173f89d3",
+}
+UPDATER_FILES = {
+    "4c4e21fe3e41b49d8acfb83e0344741928328c0a1bc876e5db6665b52b8723c8",
+    "18e3875f5ce99c05ac665bfd6696e888bb43bd9119b5499a0699b7c257fd618e",
+}
+OPTIONS = [(protocol, gyro) for protocol in FACTORY for gyro in (True, False)]
+NAMES = {"Switch": "Switch Pro", "X": "Xbox 360", "A": "Android", "D": "DirectInput"}
+
+
+def load_updater(path):
+    path = Path(path).expanduser()
+    if path.suffix.lower() not in (".exe", ".zip"):
+        raise ValueError("Select a verified vendor EXE or ZIP. Raw firmware and sparse overlays cannot be flashed here")
+    if path.suffix.lower() == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            members = [m for m in archive.infolist() if Path(m.filename).suffix.lower() == ".exe"]
+            if len(members) != 1 or members[0].file_size != 2245632:
+                raise ValueError("Select an archive containing one verified vendor updater EXE")
+            executable = archive.read(members[0])
+    else:
+        if path.stat().st_size != 2245632:
+            raise ValueError("The file is not a verified vendor updater EXE")
+        executable = path.read_bytes()
+    if sha256(executable).hexdigest() not in UPDATER_FILES:
+        raise ValueError("Unverified updater EXE")
+    # Both pinned vendor EXEs carry the full container at this verified offset.
+    image = executable[0x1712f0:0x1712f0 + 0x59400]
+    check(image)
+    if sha256(image).hexdigest() not in STOCK_IMAGES:
+        raise ValueError("Unverified firmware source. Only verified stock V1.18 and V1.19 updaters are accepted")
+    return image
+
+
+def validate_image(source, image):
+    original, resources = check(source)
+    code, new_resources = check(image)
+    if sha256(source).hexdigest() not in STOCK_IMAGES:
+        raise ValueError("Unverified firmware source")
+    if image == source:
+        return
+    if source[0x80:0x84] != (119).to_bytes(4, "little") or len(code) != len(original):
+        raise ValueError("Custom firmware requires the verified V1.19 source")
+    if int.from_bytes(image[0x80:0x84], "little") not in REVISIONS or new_resources != resources:
+        raise ValueError("Invalid custom version or changed resources")
+    expected = bytearray(original)
+    ranges = [(0x7474, 0x747c), (0xfa50, 0xfa54), (0x15b04, 0x15b06),
+              (0x15b10, 0x15b14), (0x15b48, 0x15b4c), (0x15b76, 0x15b7a),
+              (0x15b94, 0x15b98), (0x16bdc, 0x16be2), (0x44040, 0x44200)]
+    for start, end in ranges:
+        expected[start:end] = code[start:end]
+    if bytes(expected) != code:
+        raise ValueError("Generated firmware changes code outside the profile hooks")
+    settings = bytearray(source[0x58400:])
+    settings[0xe4:0xe8] = image[0x584e4:0x584e8]
+    settings[0xff] = image[0x584ff]
+    if image[0x70:0x80] != source[0x70:0x80] or image[0x58400:] != settings:
+        raise ValueError("Generated firmware changes the product ID or unrelated settings")
+    revision = int.from_bytes(image[0x80:0x84], "little") - 11900
+    if image != numbered(source, code, revision):
+        raise ValueError("Generated firmware contains unexpected container changes")
+
+
+def choose_profile(slot, default):
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise ValueError("Arrow-key selection requires an interactive terminal")
+
+    def menu(screen):
+        selected = OPTIONS.index(default)
+        screen.keypad(True)
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        while True:
+            screen.erase()
+            height, width = screen.getmaxyx()
+            if height < 14 or width < 50:
+                screen.addnstr(0, 0, "Resize terminal to at least 50 x 14", max(width - 1, 0))
+            else:
+                title = f"Slot {list(FACTORY).index(slot) + 1}/4: {slot} - factory {NAMES[FACTORY[slot][0]]}"
+                screen.addnstr(0, 0, title, width - 1)
+                for index, (protocol, gyro) in enumerate(OPTIONS):
+                    label = f"{'> ' if index == selected else '  '}{NAMES[protocol]} - gyro {'on' if gyro else 'off'}"
+                    if gyro and protocol != "Switch":
+                        label += " (USB helper)"
+                    screen.addnstr(index + 2, 0, label, width - 1,
+                                   curses.A_REVERSE if index == selected else curses.A_NORMAL)
+                screen.addstr(11, 0, "Up/Down: move   Enter: select   q: cancel")
+                note = "Switch gyro off keeps acceleration and gyro capability."
+                screen.addnstr(12, 0, note, width - 1)
+            screen.refresh()
+            key = screen.getch()
+            if key == 27:
+                screen.timeout(100)
+                try:
+                    prefix = screen.getch()
+                    direction = screen.getch() if prefix in (ord("["), ord("O")) else -1
+                finally:
+                    screen.timeout(-1)
+                key = {ord("A"): curses.KEY_UP, ord("B"): curses.KEY_DOWN}.get(direction, 27)
+            if key in (ord("q"), 27):
+                raise KeyboardInterrupt
+            if height < 14 or width < 50:
+                continue
+            if key == curses.KEY_UP:
+                selected = (selected - 1) % len(OPTIONS)
+            elif key == curses.KEY_DOWN:
+                selected = (selected + 1) % len(OPTIONS)
+            elif key in (10, 13, curses.KEY_ENTER):
+                return OPTIONS[selected]
+
+    return curses.wrapper(menu)
 
 
 def select_profiles(image, installed=None):
-    print("Protocols: 1 Switch Pro (native gyro, digital triggers), 2 Xbox 360, 3 Android, 4 DirectInput")
+    if image[0x80:0x84] != (119).to_bytes(4, "little"):
+        print("Custom profiles need the V1.19 updater. This updater gives factory firmware only.")
+        return profiles(image, FACTORY, None)
+    print("Choose a protocol and gyro on/off for each slot using Up/Down and Enter.")
     print("Private USB gyro on other protocols requires a helper. Standard testers may not show it.")
-    protocols = list(FACTORY)
     choices = {}
     for slot in FACTORY:
-        default = protocols.index(slot) + 1
-        while True:
-            answer = input(f"{slot} profile protocol [1-4, default {default}]: ").strip() or str(default)
-            if answer in ("1", "2", "3", "4"):
-                break
-            print("Choose 1, 2, 3 or 4.")
-        protocol = protocols[int(answer) - 1]
-        motion = protocol == "Switch"
-        if not motion:
-            while True:
-                answer = input(f"{slot} private USB gyro? [y/N]: ").strip().lower()
-                if answer in ("", "n", "y"):
-                    motion = answer == "y"
-                    break
-                print("Choose y or n.")
-        choices[slot] = (protocol, motion)
+        choices[slot] = choose_profile(slot, FACTORY[slot])
     if choices == FACTORY:
         print("Factory selection. Original firmware bytes and version preserved.")
         return profiles(image, choices, None)
@@ -56,7 +162,7 @@ def select_profiles(image, installed=None):
     print(f"Custom build version 1.19.{revision}")
     image = profiles(image, choices, revision)
     for slot, (protocol, motion) in choices.items():
-        kind = "native gyro" if protocol == "Switch" else "private USB gyro" if motion else "private gyro off"
+        kind = ("native gyro on" if motion else "native gyro off") if protocol == "Switch" else ("private USB gyro" if motion else "private gyro off")
         print(f"  {slot}  {protocol}  {kind}")
     return image
 
@@ -65,27 +171,66 @@ def privileged(command):
     subprocess.run((["sudo"] if os.geteuid() else []) + command, check=True)
 
 
+SG_MAJOR = 21  # SCSI generic character devices, <linux/major.h>
+
+
+class LoaderChanged(Exception):
+    """The loader vanished or its node changed while being prepared. Ask, then look again."""
+
+
+def loader_path():
+    try:
+        path = find()
+    except SystemExit as error:  # only find()'s own "no loader" exit, nothing else
+        raise LoaderChanged(error) from None
+    if not re.fullmatch(r"/dev/sg[0-9]+", path):
+        raise ValueError("Unexpected loader device path")
+    return path
+
+
+def grant_access(path):
+    """chown exactly the sg node verified at path. The O_PATH descriptor, opened without
+    privileges, pins that inode; sudo follows it through /proc, so a node replaced after
+    the checks is never touched."""
+    try:
+        held = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise LoaderChanged(f"{path} disappeared.") from None
+    try:
+        node = os.fstat(held)  # a symlink at path is held as the link itself and fails here
+        if not stat.S_ISCHR(node.st_mode) or os.major(node.st_rdev) != SG_MAJOR:
+            raise ValueError(f"{path} is not a SCSI generic character device")
+        if loader_path() != path:
+            raise LoaderChanged("The controller reconnected.")
+        try:
+            current = os.stat(path, follow_symlinks=False)
+        except FileNotFoundError:
+            raise LoaderChanged(f"{path} disappeared.") from None
+        if (current.st_dev, current.st_ino, current.st_rdev) != (node.st_dev, node.st_ino, node.st_rdev):
+            raise LoaderChanged(f"{path} was replaced.")
+        print(f"Requesting access to {path}. Sudo may ask for your password.")
+        privileged(["chown", str(os.getuid()), f"/proc/{os.getpid()}/fd/{held}"])
+    finally:
+        os.close(held)
+
+
 def prepare_device():
     if not Path("/sys/module/sg").exists():
         print("Loading the controller's SCSI access module. Sudo may ask for your password.")
         privileged(["modprobe", "sg"])
     while True:
         try:
-            path = find()
-        except SystemExit as error:
+            path = loader_path()
+            if not os.access(path, os.R_OK | os.W_OK):
+                grant_access(path)
+            if loader_path() != path:
+                print("The controller reconnected. Checking its new device.")
+                continue
+            return path
+        except LoaderChanged as error:
             print(error)
             if input("Connect the pad in Set + A upgrade mode, then press Enter (q to cancel): ").strip().lower() == "q":
                 raise SystemExit("Cancelled.")
-            continue
-        if not re.fullmatch(r"/dev/sg[0-9]+", path):
-            raise ValueError("Unexpected loader device path")
-        if not os.access(path, os.R_OK | os.W_OK):
-            print(f"Requesting access to {path}. Sudo may ask for your password.")
-            privileged(["chown", str(os.getuid()), path])
-        if find() != path:
-            print("The controller reconnected. Checking its new device.")
-            continue
-        return path
 
 
 def main(argv):
@@ -96,6 +241,8 @@ def main(argv):
     args = parser.parse_args(argv)
     if args.info and (args.updater or args.output):
         parser.error("--info cannot be combined with an updater or --output")
+    if args.output and Path(args.output).exists():
+        raise FileExistsError(f"Output already exists: {args.output}")
     updater = args.updater
     if not args.info and not updater:
         updater = input("GuliKit updater file (.exe or .zip): ").strip()
@@ -103,11 +250,13 @@ def main(argv):
             raise ValueError("An updater file is required")
     image = None
     if updater:
-        image = container(Path(updater).expanduser())
+        image = load_updater(updater)
+        source = image
         print(f"{updater}: GuliKit image {version(image[0x70:0x84])}, all checksums OK, "
               f"sha256 {sha256(image).hexdigest()}")
         if args.output:
             image = select_profiles(image)
+            validate_image(source, image)
             print(f"Selected image {version(image[0x70:0x84])}, sha256 {sha256(image).hexdigest()}")
             with open(args.output, "xb") as output:
                 output.write(image)
@@ -128,8 +277,12 @@ def main(argv):
             raise ValueError("The updater's image ID differs from the controller's")
         print("Select all four profiles below. Finishing the selection starts flashing automatically.")
         image = select_profiles(image, installed)
+        validate_image(source, image)
         print(f"Flashing {version(image[0x70:0x84])}, sha256 {sha256(image).hexdigest()}")
-        write(image, fd=fd)
+        try:
+            write(image, fd=fd)
+        except (KeyboardInterrupt, OSError) as error:
+            raise SystemExit("Transfer interrupted and may be incomplete. Check upgrade-mode recovery before using the pad.") from error
     finally:
         os.close(fd)
     print("Transfer finished. Check the controller after it restarts.")
@@ -138,7 +291,7 @@ def main(argv):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except (OSError, ValueError, EOFError) as error:
+    except (OSError, ValueError, EOFError, curses.error, zipfile.BadZipFile, zlib.error) as error:
         sys.exit(str(error))
     except subprocess.CalledProcessError:
         sys.exit("System access command failed. Flashing did not start.")
