@@ -4,6 +4,10 @@ check: overlays motion.so
 
 overlays: gyro.bin gyro119.bin switch119.bin
 
+# Custom profiles for firmware.py. Put the printed SHA-256 into cpu1.PROFILE_TEMPLATE.
+profiles.json: gyro.S build_profiles.py
+	python3 -B build_profiles.py
+
 motion.so: motion.c
 	$(CC) -std=c11 -Wall -Wextra -Werror -fPIC -shared -o $@ $<
 

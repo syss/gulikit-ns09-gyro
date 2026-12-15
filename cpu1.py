@@ -1,8 +1,8 @@
 """Offline NS08/NS09 CPU1 reader and image builder. Never execute the Windows updater."""
+import json
 import re
 import struct
 import zipfile
-import subprocess
 from binascii import crc_hqx
 from hashlib import sha256
 from pathlib import Path
@@ -13,7 +13,11 @@ CODE119 = "5674e2180b6dcf5b5161e77f8ab3e7e9e50d93e136fbe9ead4e4466602e48b91"
 # Stock code SHA-256 -> version and the blank padding that takes the profile routines.
 # Every hook site is byte-identical in both versions.
 PROFILE_BASES = {CODE118: (118, 0x43e40), CODE119: (119, 0x44040)}
-PROFILE_SOURCE = "cb0df98af1b3a6f2f16571869d6769fedb17e7be37be6f7cd3178dcf590a73b7"
+PROFILE_ROUTINES = {base: routines for base, routines in PROFILE_BASES.values()}
+PROFILE_HOOKS = [(0x7474, 8), (0x15b04, 2), (0x16bdc, 6)] + [
+    (n, 4) for n in (0xfa50, 0x15b10, 0x15b48, 0x15b76, 0x15b94)]
+# profiles.json: gyro.S compiled by build_profiles.py, so custom builds need no compiler.
+PROFILE_TEMPLATE = "73386fb4d7439ff05eea147bb195088d96d3efda955da496792bce8a89901f63"
 REVISIONS = range(11901, 12000)  # 1.19.1 through 1.19.99
 
 
@@ -165,49 +169,59 @@ def profiles(fot, choices, revision):
     code, _ = check(fot)
     if sha256(code).hexdigest() not in PROFILE_BASES:
         raise ValueError("Custom profiles require stock CPU1 V1.18 or V1.19")
-    base, routines = PROFILE_BASES[sha256(code).hexdigest()]
+    base, _ = PROFILE_BASES[sha256(code).hexdigest()]
     if type(revision) is not int or not 1 <= revision <= 99:
         raise ValueError("Revision must be 1 through 99")
+    return numbered(fot, profile_code(code, base, choice_values(choices)), revision)
+
+
+def choice_values(choices):
+    """The numbers gyro.S takes for one set of choices."""
     identities = {"Switch": (89, 6), "X": (91, 1), "A": (90, 1), "D": (92, 2)}
     selectors = {"Switch": 6, "X": 3, "A": 1, "D": 2}
-    definitions = (["-DV119"] if base == 119 else []) + ["-DCUSTOM"]
-    mask = 0
-    native_mask = 0
+    values = {"MOTION_MASK": 0, "NATIVE_MASK": 0}
     for slot, (protocol, motion) in choices.items():
-        usb, bt = identities[protocol]
-        definitions += [f"-DUSB_{slot.upper()}={usb}", f"-DBT_{slot.upper()}={bt}",
-                        f"-DFLAG_{slot.upper()}={int(protocol == 'X')}"]
-        if motion and protocol != "Switch":
-            mask |= 1 << selectors[slot]
-        if motion and protocol == "Switch":
-            native_mask |= 1 << selectors[slot]
-    definitions.append(f"-DMOTION_MASK={mask}")
-    definitions.append(f"-DNATIVE_MASK={native_mask}")
-    source = Path(__file__).with_name("gyro.S")
-    assembly = source.read_bytes()
-    if sha256(assembly).hexdigest() != PROFILE_SOURCE:
-        raise ValueError("Unverified profile assembly source")
-    try:
-        result = subprocess.run(["clang", *definitions, "--target=riscv32", "-march=rv32imc",
-                                 "-mabi=ilp32", "-nostdlib", "-fuse-ld=lld",
-                                 "-Wl,--image-base=0,-Ttext=0,--no-relax,--oformat=binary",
-                                 "-o", "/dev/stdout", "-x", "assembler-with-cpp", "-"],
-                                input=assembly, capture_output=True)
-    except FileNotFoundError:
-        raise ValueError("Custom builds need Clang and LLD: sudo apt install clang lld. "
-                         "Factory firmware works without them") from None
-    if result.returncode:
-        raise ValueError(f"Profile compiler failed: {result.stderr.decode(errors='replace')}")
-    overlay = result.stdout
-    if not routines < len(overlay) <= len(code) - BLOCK or any(code[routines:]):
+        name = slot.upper()
+        values[f"USB_{name}"], values[f"BT_{name}"] = identities[protocol]
+        values[f"FLAG_{name}"] = int(protocol == "X")
+        if motion:
+            values["NATIVE_MASK" if protocol == "Switch" else "MOTION_MASK"] |= 1 << selectors[slot]
+    return values
+
+
+def profile_code(code, base, values):
+    """Stock code with the compiled profile hooks and routines, choice values filled in."""
+    data = Path(__file__).with_name("profiles.json").read_bytes()
+    if sha256(data).hexdigest() != PROFILE_TEMPLATE:
+        raise ValueError("Unverified profiles.json")
+    template = json.loads(data)["versions"][str(base)]
+    routines = PROFILE_ROUTINES[base]
+    at, routine_code = template["code"][-1]
+    if at != routines or routines + len(routine_code) // 2 > len(code) - BLOCK or any(code[routines:]):
         raise ValueError("Custom routines exceed the verified padding")
+    if set(template["fields"]) != set(values):
+        raise ValueError("profiles.json does not match the choices")
     patched = bytearray(code)
-    patched[0x7474:0x747c] = overlay[0x7474:0x747c]
-    patched[0x15b04:0x15b06] = overlay[0x15b04:0x15b06]
-    patched[0x16bdc:0x16be2] = overlay[0x16bdc:0x16be2]
-    for at, end in [(n, n + 4) for n in (0xfa50, 0x15b10, 0x15b48, 0x15b76, 0x15b94)] + [(routines, len(overlay))]:
-        patched[at:end] = overlay[at:end]
-    return numbered(fot, patched, revision)
+    for at, hexed in template["code"]:
+        patched[at:at + len(hexed) // 2] = bytes.fromhex(hexed)
+    for name, offsets in template["fields"].items():
+        for at in offsets:
+            put_li(patched, at, values[name])
+    return patched
+
+
+def put_li(code, at, value):
+    """Set the number in `li rd, value` at `at`: 32-bit addi rd, x0 or 16-bit c.li."""
+    if code[at] & 3 == 3:
+        word = int.from_bytes(code[at:at + 4], "little")
+        if word & 0xff07f != 0x13 or not -2048 <= value < 2048:
+            raise ValueError(f"No 32-bit li for {value} at {at:#x}")
+        code[at:at + 4] = (word & 0xfffff | (value & 0xfff) << 20).to_bytes(4, "little")
+    else:
+        half = int.from_bytes(code[at:at + 2], "little")
+        if half & 0xe003 != 0x4001 or not -32 <= value < 32:
+            raise ValueError(f"No c.li for {value} at {at:#x}")
+        code[at:at + 2] = (half & 0xef83 | (value & 0x20) << 7 | (value & 31) << 2).to_bytes(2, "little")
 
 
 def numbered(fot, code, revision):

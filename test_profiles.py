@@ -1,11 +1,15 @@
 """Offline profile and selector checks. Run with the stock V1.18 and V1.19 updaters."""
 import contextlib
 import io
+import itertools
+import json
 import sys
 import tempfile
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
+import build_profiles
 import cpu1
 import firmware
 from loader import version
@@ -21,7 +25,7 @@ def cli(fot, choices, output=None):
 
 for updater in sys.argv[1:]:
     fot = cpu1.container(updater)
-    with patch.object(cpu1.subprocess, "run", side_effect=AssertionError("factory compiled")):
+    with patch.object(cpu1, "profile_code", side_effect=AssertionError("factory built")):
         assert cpu1.profiles(fot, cpu1.FACTORY, None) == fot
         with tempfile.TemporaryDirectory() as folder, patch.object(firmware, "find", side_effect=AssertionError("device access")):
             out = Path(folder, "stock.fot")
@@ -90,13 +94,34 @@ for updater in sys.argv[1:]:
             assert report == expected
             trial.motion(False)
     print("PASS Switch gyro off in every slot clears all gyro samples, preserves acceleration and controls")
-    with patch.object(cpu1.subprocess, "run", side_effect=FileNotFoundError("clang")):
+    with patch.object(cpu1, "PROFILE_TEMPLATE", "0" * 64):
         try:
             cpu1.profiles(fot, mixed, 4)
         except ValueError as error:
-            assert "apt install clang lld" in str(error)
+            assert "Unverified profiles.json" in str(error)
         else:
-            raise AssertionError("missing compiler not reported")
+            raise AssertionError("changed profiles.json accepted")
+    base = fot[0x80]
+    stored = json.loads(Path(cpu1.__file__).with_name("profiles.json").read_text())
+    assert stored["source"] == sha256(build_profiles.SOURCE.read_bytes()).hexdigest(), "gyro.S changed: make profiles.json"
+    assert build_profiles.template(base) == stored["versions"][str(base)], "profiles.json is stale: make profiles.json"
+    # Every type and gyro in every slot, every gyro pattern: filled template == Clang's build, byte for byte.
+    options = [(protocol, gyro) for protocol in cpu1.FACTORY for gyro in (True, False)]
+    covering = [{**cpu1.FACTORY, slot: option} for slot in cpu1.FACTORY for option in options]
+    for pattern in itertools.product(("native", "motion", None), repeat=4):
+        choices = {}
+        for i, (slot, kind) in enumerate(zip(cpu1.FACTORY, pattern)):
+            other = "XAD"[(i + len(covering)) % 3]  # rotate X, A, D
+            choices[slot] = ("Switch", True) if kind == "native" else (other, kind == "motion")
+        covering.append(choices)
+    for choices in covering:
+        values = cpu1.choice_values(choices)
+        overlay = build_profiles.assemble(base, values)
+        expected = bytearray(stock)
+        for at, size in build_profiles.regions(base, overlay):
+            expected[at:at + size] = overlay[at:at + size]
+        assert cpu1.profile_code(stock, base, values) == expected, choices
+    print("PASS profiles.json is current; filled template equals Clang for", len(covering), "choice sets", series)
     for choices in ({}, {**mixed, "D": ("bad", True)}, {**mixed, "X": ("Switch", "off")}):
         try:
             cpu1.profiles(fot, choices, 4)

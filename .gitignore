@@ -5,6 +5,8 @@
 !/README.md
 !/cpu1.py
 !/gyro.S
+!/build_profiles.py
+!/profiles.json
 !/switch119.S
 !/motion.c
 !/linux_gyro.py

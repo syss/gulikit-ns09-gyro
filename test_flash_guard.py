@@ -67,13 +67,13 @@ with tempfile.TemporaryDirectory() as folder:
     mixed["Switch"] = ("Switch", False)
     valid = cpu1.profiles(source, mixed, 7)
     firmware.validate_image(source, valid)
-    with patch.object(cpu1.Path, "read_bytes", return_value=b"unreviewed source"):
+    with patch.object(cpu1.Path, "read_bytes", return_value=b"{\"edited\": 1}"):
         try:
             cpu1.profiles(source, mixed, 7)
         except ValueError as error:
-            assert "Unverified profile assembly" in str(error)
+            assert "Unverified profiles.json" in str(error)
         else:
-            raise AssertionError("edited assembly accepted")
+            raise AssertionError("edited profiles.json accepted")
     bad_code, _ = cpu1.check(valid)
     bad_code = bytearray(bad_code)
     bad_code[0x10000] ^= 1

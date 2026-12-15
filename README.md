@@ -58,13 +58,12 @@ On the stock NS09, holding Mode cycled X → A → D → Switch. Switch exposed 
 |---|---|---|
 | Linux | USB access to the controller's loader through SCSI generic (`sg`) | |
 | Python 3.10 or newer | the program; standard library only, including `curses` | `sudo apt install python3` |
-| Clang and LLD | custom choices only; factory firmware works without them | `sudo apt install clang lld` |
 | sudo rights | loading the `sg` module and opening the controller's device; asked only when needed | |
 | Terminal of at least 80 × 20 characters | the screen | |
 | USB cable | flashing | |
 | GuliKit updater `.zip` or `.exe` | the firmware itself; see below | |
 
-Other distributions name the packages `clang` and `lld` as well. Clang must include the RISC-V target, which standard builds do. The tests need more; see [Reproduce](#reproduce).
+No compiler is needed, also not for custom choices. `gyro.S` is compiled once per version into `profiles.json`, and `firmware.py` fills in the chosen types and gyro bits. Clang and LLD are needed only to change `gyro.S` and for the tests; see [Reproduce](#reproduce).
 
 ### Updaters
 
@@ -147,7 +146,7 @@ python3 firmware.py GuliKit_V1.19.zip  # only this updater
 python3 firmware.py --output selected.fot  # same screen, Enter saves, no controller needed
 python3 firmware.py --info             # installed version only
 python3 test_firmware.py UPDATER...    # offline: image found and checked, damaged copy refused
-python3 test_profiles.py V1.18.exe V1.19.exe  # offline profile and factory-image checks, both versions
+python3 test_profiles.py V1.18.exe V1.19.exe  # offline profile and factory-image checks, both versions (needs Clang)
 python3 test_easy_flash.py V1.19.exe   # simulated device access, sudo and flashing
 python3 test_terminal.py               # the real screen in a pseudoterminal, controller mocked
 python3 test_flash_guard.py V1.19.exe  # unsafe inputs and unexpected changes never reach the writer (make overlays first)
@@ -163,7 +162,7 @@ Before saving or flashing a custom image, `firmware.py` decodes it again and che
 
 The updater must be GuliKit's `.exe` or downloaded `.zip`. Both the updater EXE and the FOT image inside it are pinned by SHA-256 to the stock V1.18 or V1.19 image listed under [Reproduce](#reproduce). Sparse overlays, raw FOT files, unknown sources and modified or corrupted images are refused before any device access. A newer GuliKit release must be analyzed and verified before its fingerprint is added. The lower-level reader in `cpu1.py` still recognizes any container with a FOT tag and valid checksums. That does not make it eligible for flashing. The program refuses a different product ID. **Enter starts flashing as soon as the controller is found, with no second confirmation.** Sudo failure, invalid images, disconnection and loader errors stop the operation and show in the log. For access, the program holds the loader node with an `O_PATH` descriptor, checks that it is still the same SCSI generic device and lets sudo `chown` that held node through `/proc`, so a node replaced in between is never changed. Device access lasts until that USB node is removed. The same open device handle is used for the version read and write.
 
-`--output` only builds. It applies the same checks, saves a new file without accessing a device and refuses to overwrite an existing file. Factory firmware needs Python 3 only. Custom builds also need Clang with RV32IMC and LLD. Installed custom mappings cannot be read back through the loader. This program never inserts a downgrade automatically.
+`--output` only builds. It applies the same checks, saves a new file without accessing a device and refuses to overwrite an existing file. Factory and custom builds need Python 3 only. A custom build copies the compiled hooks and routines from `profiles.json`, which `cpu1.py` pins by SHA-256, and writes the chosen USB and radio identities, X flags and gyro masks into their `li` instructions. Both gyro masks always use the 32-bit `li`, so the layout is the same for every choice. `test_profiles.py` checks that the result equals Clang's build of `gyro.S` byte for byte for 113 choice sets per version. Installed custom mappings cannot be read back through the loader. This program never inserts a downgrade automatically.
 
 ## Reproduce
 
@@ -177,7 +176,7 @@ python3 loader.py build /path/to/V1.19.exe gyro-119.fot
 python3 loader.py build /path/to/V1.19.exe stock-119.fot --stock
 ```
 
-For V1.18 substitute its EXE and use separate output names. Omit `CAPTURES` if unavailable. The offline check builds the overlays and a host decoder, then tests the selected version. V1.19 also runs the all-Switch tests. The builder checks the decoded stock code and overlay SHA-256 before copying any instructions. Use `make -B overlays` to rebuild the overlays alone.
+For V1.18 substitute its EXE and use separate output names. Omit `CAPTURES` if unavailable. The offline check builds the overlays and a host decoder, then tests the selected version. V1.19 also runs the all-Switch tests. The builder checks the decoded stock code and overlay SHA-256 before copying any instructions. Use `make -B overlays` to rebuild the overlays alone. After changing `gyro.S`, run `make profiles.json` and put the printed SHA-256 into `cpu1.PROFILE_TEMPLATE`. `test_profiles.py` fails while `profiles.json` is stale.
 
 Both versions re-encode stock byte for byte. The check decodes the gyro image, compares resources, settings, ID and version, and rejects deliberately damaged blocks. With the V1.18 `loader-usbmon.txt` capture it compares command order for both versions and the first 32 bytes of each V1.18 payload.
 

@@ -134,7 +134,10 @@ read_motion:
     lbu t2, LATCH(t2)          /* selector latched for configuration */
     bne t1, t2, reject
 #ifdef CUSTOM
+    .option push
+    .option norvc               /* same size for every mask: profiles.json patches it */
     li t3, MOTION_MASK
+    .option pop
     srl t3, t3, t1
     andi t3, t3, 1
     beqz t3, reject
@@ -188,7 +191,10 @@ reject:
 native_gyro:
     lui t0, 0x11
     lbu t1, 722(t0)
+    .option push
+    .option norvc
     li t2, NATIVE_MASK
+    .option pop
     srl t2, t2, t1
     andi t2, t2, 1
     bnez t2, native_on
