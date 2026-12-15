@@ -4,6 +4,7 @@
 !/README.md
 !/cpu1.py
 !/gyro.S
+!/switch119.S
 !/motion.c
 !/linux_gyro.py
 !/verify.py

@@ -2,9 +2,38 @@
 
 Experimental gyro support for CPU1 **V1.18 and V1.19**. The project builds a complete image from a matching GuliKit updater. No vendor firmware is included.
 
-> **Hardware status** — A wired NS09 booted the V1.19 gyro build and returned fresh three-axis samples in A mode on Linux. Both gyro builds pass emulation. See [hardware observations](#hardware-observations) for the exact tests and upgrade sequence.
+> **Hardware status** — The new all-Switch Pro build **1.19.1** has passed offline tests only. A wired NS09 booted the earlier V1.19 gyro build and returned fresh three-axis samples in A mode on Linux. See [hardware observations](#hardware-observations).
 >
-> **Recovery risk** — CPU1 contains the USB loader. A failed boot may disable Set + A recovery permanently. There is no known firmware read-back command. **Never flash `gyro.bin` or `gyro119.bin`.** They are sparse overlays with zero-filled gaps.
+> **Recovery risk** — CPU1 contains the USB loader. A failed boot may disable Set + A recovery permanently. There is no known firmware read-back command. **Never flash `gyro.bin`, `gyro119.bin` or `switch119.bin`.** They are sparse overlays with zero-filled gaps.
+
+## Switch Pro in every slot
+
+Build **1.19.1** uses the original Switch Pro USB identity (`057e:2009`), HID descriptors, button and stick mapping, and motion data in report `0x30` for Switch, X, A and D. All four slots select the Pro Controller radio profile and retain their own pairing storage offsets. This replaces XInput and Android-specific mode behavior, including analog trigger values. Switch uses digital triggers.
+
+A controller tester missed the earlier private gyro read in A mode. The new build uses the Switch motion protocol directly. A host or tester still needs to support Switch Pro motion and enable the IMU. The earlier `linux_gyro.py` helper expects an Xbox identity and does not apply to this build.
+
+```sh
+make -B check UPDATER=/path/to/V1.19.exe
+python3 loader.py build /path/to/V1.19.exe switch-pro-1.19.1.fot --switch-pro 1
+```
+
+The last argument is the revision, 1–99. Use a new number for each changed build. The same source and number reproduce the same image. The original updater is required. The Switch Pro build starts from stock V1.19 and omits the private USB request. Only 16 decoded code bytes change. The selector at 0x7474 routes physical values 1, 2 and 3 to the stock Switch path after latching the real slot. The radio setup at 0x15b04–0x15b97 keeps the original storage reads.
+
+### Build numbers and direct updates
+
+The device uses a numeric version. `loader.py info` displays 11901 as `1.19.1`. GuliKit's two-part display may show `119.01`. The builder updates the FOT version at 0x80, its header copy and the installed version at 0x584e4. It balances the 64-byte settings record at 0x584c0 to a zero byte sum and refreshes the CRCs. The stock loader code, image ID, resources and other settings are unchanged.
+
+| Build | Numeric version | First settings CRC |
+|---|---:|---|
+| Stock or private gyro V1.19 | 119 | 2088 |
+| Switch Pro 1.19.1 | 11901 | 7f65 |
+| Switch Pro 1.19.2 (test only) | 11902 | 624c |
+
+The original loader routines in Unicorn read the new version and accepted the headers for V1.19 → 1.19.1, 1.19.1 ↔ 1.19.2 and 1.19.1 → stock V1.19. Repeating 1.19.1 returned status 1. All 99 supported revision numbers produced distinct first settings CRCs, also different from both stock versions. Direct updates should therefore work without an intermediate downgrade. A complete write and restart on hardware remain unverified.
+
+The emulator compared 144 native input reports with stock Switch through D → X → A → Switch → X → D. Cold starts in each slot matched stock Switch descriptors, controls and radio identity. Physical reconnects, host negotiation, Bluetooth pairing and tester compatibility still need hardware checks.
+
+## Original gyro builds
 
 | Physical slot | Target | USB controls | Gyro |
 |---|---|---|---|
@@ -33,7 +62,7 @@ python3 loader.py build /path/to/V1.19.exe gyro-119.fot
 python3 loader.py build /path/to/V1.19.exe stock-119.fot --stock
 ```
 
-For V1.18 substitute its EXE and use separate output names. Omit `CAPTURES` if unavailable. The offline check builds both overlays and a host decoder, then tests the selected version. The builder selects the overlay by the decoded stock code hash and checks its SHA-256 before copying any instructions. Use `make -B overlays` to rebuild the overlays alone.
+For V1.18 substitute its EXE and use separate output names. Omit `CAPTURES` if unavailable. The offline check builds the overlays and a host decoder, then tests the selected version. V1.19 also runs the all-Switch tests. The builder checks the decoded stock code and overlay SHA-256 before copying any instructions. Use `make -B overlays` to rebuild the overlays alone.
 
 Both versions re-encode stock byte for byte. The check decodes the gyro image, compares resources, settings, ID and version, and rejects deliberately damaged blocks. With the V1.18 `loader-usbmon.txt` capture it compares command order for both versions and the first 32 bytes of each V1.18 payload.
 
@@ -43,6 +72,7 @@ Both versions re-encode stock byte for byte. The check decodes the gyro image, c
 | Gyro V1.18 | `03c9f71ca0a408726d11383db23694c2bb259f86b46ea72811ceea3b9691df9a` |
 | Stock V1.19 | `77892b54d15fcfdd128e6026a1299a14ed4aab0933636b1378bb9e8a173f89d3` |
 | Gyro V1.19 | `ee48eb292bc93e37a6f02e69a2aa567820a45c8f2054e7f36609e1229605f13b` |
+| Switch Pro 1.19.1 | `034408b0f14867975f043db9c51ecaf4401544f13d49ee55e3b08c798db61f0c` |
 
 ## Firmware map
 
@@ -53,7 +83,7 @@ The EXE holds the 365,568-byte FOT at 0x1712f0. XCOD and XRES use separate CRC t
 | V1.18 | 0x44200 / 545 | 0x44a00 | 0x1758a | 0x43e40–0x43f0a |
 | V1.19 | 0x44400 / 546 | 0x44c00 | 0x1759e | 0x44040–0x4410a |
 
-V1.19 uses the old routine space for stock data. The port moves the 202-byte routine forward one page, adjusts the jumps and uses the new latch at the addresses referenced by 0x7468, 0x7470 and 0x15cde. In each build 203 decoded bytes differ from stock, all within the three four-byte hooks and the routine. The last 512 bytes stay blank.
+V1.19 uses the old routine space for stock data. The private gyro port moves the 202-byte routine forward one page, adjusts the jumps and uses the new latch at the addresses referenced by 0x7468, 0x7470 and 0x15cde. In each private gyro build 203 decoded bytes differ from stock, all within the three four-byte hooks and the routine. The last 512 bytes stay blank.
 
 Offsets below are in decoded XCOD. The emulator mirrors the startup copies into RAM. The 33-byte internal frame at 0x11688 ends in CC. Byte 29 drives the selector at 0x7448–0x75f8. USB dispatch reads RAM 0x11011 at 0xf8da and 0x0a34.
 
@@ -96,7 +126,7 @@ The helper serves motion only on loopback UDP port 26760. Select [DSU/Cemuhook](
 
 ## Evidence limits
 
-The tests use real USB descriptors and captures, synthetic internal frames, and known controls at the report builders. The Switch test covers its motion copy. It skips pairing and the full Switch gamepad handshake. Hardware reconfiguration, ROM memcpy, interrupts and bus timing are outside the emulation. The Linux simulation exercises the C decoder and a real loopback UDP exchange. A separate client built using [Dolphin’s protocol header](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPProto.h) validated slot discovery and gyro data. It skips actual USB access and the Dolphin application.
+The tests use real USB descriptors and captures, synthetic internal frames, and known controls at the report builders. The Switch test covers buttons, sticks and the motion copy. It skips pairing and the full Switch gamepad handshake. Hardware reconfiguration, ROM memcpy, interrupts and bus timing are outside the emulation. The Linux simulation exercises the C decoder and a real loopback UDP exchange. A separate client built using [Dolphin’s protocol header](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPProto.h) validated slot discovery and gyro data. It skips actual USB access and the Dolphin application.
 
 The hardware run below covers A on Linux. Remaining checks include X and D motion, the patched Switch handshake, Android USB access, Windows XInput binding on D, Linux DSU with a real game, calibration, Bluetooth pairing and firmware aim assist. Set + A recovery after a failed boot is unproven. The loader's `8087:1024` descriptor and SCSI names reside in CPU1 itself.
 

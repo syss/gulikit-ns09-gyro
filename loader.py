@@ -3,6 +3,7 @@
   python3 loader.py info                  read the installed image ID and version; writes nothing
   python3 loader.py build UPDATER OUT     gyro image for V1.18 or V1.19 (make overlays first)
   python3 loader.py build UPDATER OUT --stock    GuliKit's own image, from the V1.18 or V1.19 updater
+  python3 loader.py build UPDATER OUT --switch-pro N   all slots Switch Pro, V1.19.N (1–99)
   python3 loader.py write IMAGE --yes     flash a complete FOT image
 
 Upgrade mode: pad off, USB cable in, hold Set + A. The vendor commands need the SCSI
@@ -19,7 +20,7 @@ import time
 from hashlib import sha256
 from pathlib import Path
 
-from cpu1 import BLOCK, check, container, encode, patch
+from cpu1 import BLOCK, REVISIONS, check, container, encode, patch, switch_pro
 
 # CDBs exactly as GuliKit's updater sent them. Bytes 6-9 are leftover stack bytes there
 # (drive letter, stack cookie); the loader reads only the opcode.
@@ -84,6 +85,8 @@ def find():
 
 def version(reply):
     v = int.from_bytes(reply[16:18], "little")
+    if v in REVISIONS:
+        return f"1.19.{v % 100}"
     return f"{v // 100}.{v % 100:02d}"
 
 
@@ -131,9 +134,17 @@ def write(image):
 def main(argv):
     if argv[:1] == ["info"] and len(argv) == 1:
         return info()
-    if argv[:1] == ["build"] and len(argv) in (3, 4) and argv[3:] in ([], ["--stock"]):
+    if argv[:1] == ["build"] and len(argv) >= 3:
         fot = container(argv[1])
-        image = fot if argv[3:] else encode(fot, patch(check(fot)[0]))
+        match argv[3:]:
+            case []:
+                image = encode(fot, patch(check(fot)[0]))
+            case ["--stock"]:
+                image = fot
+            case ["--switch-pro", revision] if revision.isdecimal() and 1 <= int(revision) <= 99:
+                image = switch_pro(fot, int(revision))
+            case _:
+                sys.exit(__doc__)
         check(image)
         Path(argv[2]).write_bytes(image)
         return print(f"{argv[2]}: {len(image)} bytes, sha256 {sha256(image).hexdigest()}")

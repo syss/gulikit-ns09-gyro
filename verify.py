@@ -3,21 +3,21 @@ import ctypes
 import json
 import socket
 import sys
-from binascii import crc32
+from binascii import crc32, crc_hqx
 from hashlib import sha256
 from pathlib import Path
 from struct import pack, unpack_from
 
-from unicorn import Uc, UC_ARCH_RISCV, UC_HOOK_CODE, UC_MODE_RISCV32, UC_PROT_READ
+from unicorn import Uc, UC_ARCH_RISCV, UC_HOOK_CODE, UC_MODE_RISCV32, UC_PROT_READ, UC_PROT_WRITE
 from unicorn.riscv_const import (
     UC_RISCV_REG_A0 as A0, UC_RISCV_REG_A1 as A1, UC_RISCV_REG_A2 as A2,
     UC_RISCV_REG_PC as PC, UC_RISCV_REG_RA as RA,
     UC_RISCV_REG_SP as SP, UC_RISCV_REG_S0 as S0, UC_RISCV_REG_S2 as S2,
 )
 
-from cpu1 import check, container, encode, patch
+from cpu1 import check, container, encode, patch, switch_pro
 from linux_gyro import calibrated, serve
-from loader import commands
+from loader import commands, version
 
 BASE = 0x10000000
 # Physical selector, USB dispatch, Bluetooth selector, VID/PID, USB input length
@@ -167,7 +167,10 @@ class Machine:
         u.mem_write(0x1100d, bytes([controls[2] & 7]))
         u.mem_write(0x10fe6, b"\0")
         if mode == "Switch":
-            self.run(0x548d4, 0x548dc)  # Switch 36-byte motion copy
+            # The stock 0x30 builder toggles bits in the emulated status registers.
+            u.mem_protect(0, 0x1000, UC_PROT_READ | UC_PROT_WRITE)
+            self.run(0x546de, 0x548dc)  # buttons, sticks and 36-byte motion history
+            u.mem_protect(0, 0x1000, UC_PROT_READ)
         else:
             self.run(0x54cda, 0x54cb0)  # X or A/D builder
             assert u.mem_read(0x10fe6, 1) == b"\x01"
@@ -289,6 +292,74 @@ def check_linux(modified, decode):
     print(f"PASS Linux loopback DSU, 100 bias samples, pitch/yaw/roll {pitch:.2f} {yaw:.2f} {roll:.2f} deg/s")
 
 
+def check_update(code, installed, candidate, expected):
+    """Run the V1.19 F1 reader and header decision with simulated flash and ROM."""
+    machine = Machine(code)
+    u = machine.u
+    u.mem_write(0x880, installed[0x6c:0x70])
+
+    def stub(u, address, size, data):
+        dest, src, count = (u.reg_read(reg) for reg in (A0, A1, A2))
+        if address == 0x156b8:
+            assert (src, count) in ((0xc4, 16), (0xe4, 4), (0, 512), (512, 512))
+            u.mem_write(dest, installed[0x58400 + src:0x58400 + src + count])
+        elif address == 0x84044:
+            u.mem_write(dest, bytes(u.mem_read(src, count)))
+        elif address == 0x84078:
+            u.reg_write(A0, crc_hqx(u.mem_read(dest, src), count))
+
+    for address in (0x156b8, 0x84044, 0x84078, 0x84184):  # last is debug output
+        u.mem_write(address, b"\x82\x80")  # ret
+        u.hook_add(UC_HOOK_CODE, stub, begin=address, end=address)
+    machine.run(BASE + 0x111ca, BASE + 0x111d6)
+    reply = bytes(u.mem_read(0x11484, 20))
+    assert reply == installed[0x70:0x84]
+    u.mem_write(0x18000, candidate[:512])
+    u.reg_write(A0, 0x18000)
+    machine.run(BASE + 0x1ae66)
+    assert u.reg_read(A0) == expected
+    assert u.mem_read(0x1ce04, 1)[0] == (0 if expected else 1)
+    print(f"PASS F1 {version(reply)} -> {version(candidate[0x70:0x84])} header "
+          f"{'accepted' if expected else 'declined as unchanged'}")
+
+
+def check_switch(fot, code, resources, gyro):
+    first, second = (switch_pro(fot, n) for n in (1, 2))
+    modified, res = check(first)
+    assert res == resources and check(second) == (modified, resources)
+    assert version(first[0x70:0x84]) == "1.19.1" and version(second[0x70:0x84]) == "1.19.2"
+    assert first[0x70:0x80] == fot[0x70:0x80]
+    for start, end in ((0x58400, 0x584e4), (0x584e8, 0x584ff), (0x58500, len(fot))):
+        assert first[start:end] == fot[start:end]
+    stock, trial = Machine(code), Machine(modified)
+    stock.select("Switch")
+    radio, _ = stock.radio()
+    assert radio == (6, "Pro Controller")
+    for mode in ("D", "X", "A", "Switch", "X", "D"):
+        trial.select(mode, "Switch")
+        original = Machine(code)
+        original.select(mode)
+        assert trial.radio() == (radio, original.radio()[1])
+        for kind in (1, 2, 0x22):
+            assert trial.descriptor(kind) == stock.descriptor(kind)
+        for index in range(4):
+            assert trial.descriptor(3, index) == stock.descriptor(3, index)
+        trial.motion(False)
+        for i in range(24):
+            controls = (1 << i).to_bytes(3, "little") + bytes([i * 10, 255 - i * 10] * 4)
+            rates = (i, -i * 100, i * 30)
+            report = trial.report("Switch", controls, rates)
+            assert report == stock.report("Switch", controls, rates)
+            assert len(report) == 64 and report[0] == 0x30
+            assert report[19:25] == pack("<hhh", -rates[1], rates[0], rates[2])
+    print("PASS Switch Pro D-X-A-Switch-X-D, stock descriptors, pairing slots and 144 native 0x30 reports.")
+    check_update(gyro, fot, first, True)  # earlier gyro build retained stock settings
+    check_update(modified, first, second, True)
+    check_update(modified, second, first, True)
+    check_update(modified, first, first, False)
+    check_update(modified, first, fot, True)
+
+
 def verify(path, folder):
     if not __debug__:
         raise RuntimeError("verification requires assertions")
@@ -302,6 +373,8 @@ def verify(path, folder):
     sample = (ctypes.c_int16 * 4)()
     modified = patch(code)
     check_image(fot, code, resources, modified, folder)
+    if fot[0x80] == 119:
+        check_switch(fot, code, resources, modified)
     check_transitions(modified)
     check_xinput(code, modified)
     check_linux(modified, decode)
@@ -338,6 +411,8 @@ def verify(path, folder):
             trial.u.mem_write(flag, b"\1")
             trial.motion(False)
             trial.u.mem_write(flag, b"\0")
+        # Switch report 0x30 carries the frame counter, so both clocks must start together.
+        reference.u.mem_write(0x11010, b"\xfe")
         trial.u.mem_write(0x11010, b"\xfe")
         counter = 254
         for controls in [bytes(11), bytes([255] * 11), bytes.fromhex("65 69 03 00 72 8a 7f 80 00 ff 80")]:
