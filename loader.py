@@ -97,14 +97,17 @@ def info():
     print(f"{path}: image ID {reply[:16].hex()} version {version(reply)} ({reply.hex()})")
 
 
-def write(image):
+def write(image, fd=None):
     check(image)  # every block and header CRC must hold before anything is sent
-    path = find()
-    fd = os.open(path, os.O_RDWR)
+    if fd is None:
+        with open(find(), "r+b", buffering=0) as device:
+            return write(image, fd=device.fileno())
     reply = scsi(fd, F1)
+    if len(reply) != 20:
+        raise ValueError("Incomplete installed firmware reply")
     if reply[:16] != image[0x70:0x80]:
         sys.exit(f"Pad reports image ID {reply[:16].hex()}, not this container's {image[0x70:0x80].hex()}")
-    print(f"{path}: installed {version(reply)}, writing {version(image[0x70:0x84])} {sha256(image).hexdigest()}")
+    print(f"Pad: installed {version(reply)}, writing {version(image[0x70:0x84])} {sha256(image).hexdigest()}")
     steps = list(commands(image))[1:]
     for n, (cdb, data) in enumerate(steps[:-1]):
         try:

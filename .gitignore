@@ -13,3 +13,4 @@
 !/firmware.py
 !/test_firmware.py
 !/test_profiles.py
+!/test_easy_flash.py

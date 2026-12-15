@@ -85,21 +85,21 @@ for updater in sys.argv[1:]:
             pass
         else:
             raise AssertionError("invalid mapping accepted")
-    # Default factory mapping plus private gyro on X, revision 5, followed by declined flash.
-    answers = ["", "", "y", "", "", "", "", "5", ""]
+    # Default factory mapping plus private gyro on X, followed by automatic flashing.
+    answers = ["", "", "y", "", "", "", ""]
     expected = dict(cpu1.FACTORY)
     expected["X"] = ("X", True)
-    built = cpu1.profiles(fot, expected, 5)
-    with (patch.object(firmware, "find", return_value="/dev/mock"),
+    built = cpu1.profiles(fot, expected, 1)
+    with (patch.object(firmware, "prepare_device", return_value="/dev/mock"),
           patch.object(firmware.os, "access", return_value=True),
           patch.object(firmware.os, "open", return_value=42), patch.object(firmware.os, "close"),
           patch.object(firmware, "scsi", return_value=fot[0x70:0x84]),
           patch.object(firmware, "profiles", return_value=built),
           patch.object(firmware, "write") as write):
         cli(updater, answers)
-        write.assert_not_called()
+        write.assert_called_once_with(built, fd=42)
     with tempfile.TemporaryDirectory() as folder, patch.object(firmware, "find", side_effect=AssertionError("device access")):
         target = Path(folder, "custom.fot")
-        cli(updater, answers[:-1], ["--output", str(target)])
+        cli(updater, answers, ["--output", str(target)])
         assert target.read_bytes() == built
-    print("PASS custom CLI save, selection serialization and default-No flash confirmation")
+    print("PASS custom CLI save, selection serialization and automatic flash")

@@ -52,24 +52,27 @@ On the stock NS09, holding Mode cycled X → A → D → Switch. Switch exposed 
 
 ## GuliKit firmware: `firmware.py`
 
-Shows the installed CPU1 version and lets you assign a protocol and gyro function to each physical slot. Reading or saving factory firmware needs Linux and Python 3. Custom mappings require the stock V1.19 updater, Clang with RV32IMC and LLD.
+Run `python3 firmware.py` for the complete selection and flashing flow. It asks for the vendor updater file, prepares controller access, reads the installed version, lets you assign functions to all four slots and flashes automatically when selection finishes. It requests sudo for the `sg` module or access to the detected loader node only when needed. Enter passwords at sudo's terminal prompt.
 
 ```sh
-sudo modprobe sg
-python3 firmware.py                    # upgrade mode: installed version, writes nothing
-python3 firmware.py GuliKit_V1.19.zip  # choose profiles, then confirm a write
+python3 firmware.py                    # guided updater, profiles and automatic flashing
+python3 firmware.py GuliKit_V1.19.zip  # use this updater directly
+python3 firmware.py --info             # installed version only
 python3 firmware.py GuliKit_V1.19.zip --output selected.fot  # build only, no pad required
 python3 test_firmware.py UPDATER...    # offline: image found and checked, damaged copy refused
 python3 test_profiles.py V1.18.exe V1.19.exe  # offline profile and factory-image checks
+python3 test_easy_flash.py V1.19.exe   # simulated device access, sudo and automatic flashing
 ```
 
 For each slot, choose Switch Pro, Xbox 360, Android or DirectInput. Switch Pro includes native gyro and digital triggers. The other protocols offer a separate private USB gyro toggle. That read requires a compatible helper and is not automatically visible in game controller testers. Pairing storage stays with the physical slot. Bluetooth transports and hardware reconnections still require testing.
 
 The defaults are the factory mappings, Switch → Switch Pro with native gyro, X → Xbox 360, A → Android and D → DirectInput, with private gyro off. Press Enter at all seven questions to generate the **exact original firmware**, including its version, both headers, settings and every checksum. This path returns the original container without compiling or re-encoding. It also works for other readable vendor releases. No custom build number is applied.
 
-Changing a protocol or enabling private gyro produces a custom V1.19 image. Choose a new revision from 1–99 for each changed configuration. The builder checks the exact stock code hash, compiles the chosen routing and refreshes the numbered metadata. Existing fixed gyro and all-Switch builds stay available. Custom mappings have passed offline tests only.
+Changing a protocol or enabling private gyro produces a custom V1.19 image. The program automatically selects revision 1 when starting from stock, or the next revision after the installed custom build. It stops at revision 99 without wrapping. Build-only mode uses revision 1 because no device version is read. The builder checks the exact stock code hash, compiles the chosen routing and refreshes the numbered metadata. Existing fixed gyro and all-Switch builds stay available. Custom mappings have passed offline tests only.
 
-The updater can be GuliKit's `.exe` or downloaded `.zip`. The image is found by its FOT tag and every checksum must hold. The program refuses a different product ID and writes only after `y`, default No. The `--output` option saves a new file without accessing a device and refuses to overwrite an existing file. Custom build failures prevent writing. Without access to the pad's `/dev/sgN` it prints the `chown` command. Installed custom mappings cannot be read back through the loader.
+The updater can be GuliKit's `.exe` or downloaded `.zip`. The image is found by its FOT tag and every checksum must hold. The program refuses a different product ID. **Finishing the profile questions starts flashing, with no second confirmation.** If the loader is missing, it asks you to connect the pad in Set + A mode and retry or cancel. Sudo failure, invalid images, disconnection and loader errors stop the operation. Device access lasts until that USB node is removed. The same open device handle is used for the version read and write.
+
+The `--output` option saves a new file without accessing a device and refuses to overwrite an existing file. Reading or saving factory firmware requires Python 3. Custom builds also require the stock CPU1 V1.19 updater, Clang with RV32IMC and LLD. Installed custom mappings cannot be read back through the loader. An identical image may be declined by the loader with status 1. This program never inserts a downgrade automatically.
 
 ## Reproduce
 
