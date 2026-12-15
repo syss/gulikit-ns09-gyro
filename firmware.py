@@ -353,8 +353,8 @@ def app(screen, found, output):
                 fw = (fw + step) % len(found)
             else:
                 slot = PROTOCOLS[row - 1]
-                protocol, gyro = choices[slot]
-                choices[slot] = (PROTOCOLS[(PROTOCOLS.index(protocol) + step) % len(PROTOCOLS)], gyro)
+                protocol = PROTOCOLS[(PROTOCOLS.index(choices[slot][0]) + step) % len(PROTOCOLS)]
+                choices[slot] = (protocol, protocol == "Switch")  # Switch Pro: gyro on, others off
         elif key in (ord("g"), ord("G")) and row:
             slot = PROTOCOLS[row - 1]
             choices[slot] = (choices[slot][0], not choices[slot][1])

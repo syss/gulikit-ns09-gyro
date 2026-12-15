@@ -99,8 +99,10 @@ print("PASS Left/Right change firmware and types, g toggles gyro, rows show chan
 status, out = run([(b"Enter flash", DOWN + b"g" + DOWN + RIGHT + b"r\r"), done])
 assert status == 0 and result(119, FACTORY) in out
 status, out = run([(b"Enter flash", UP + RIGHT + b"\r"), done])
-assert status == 0 and result(119, {**FACTORY, "D": ("Switch", False)}) in out
-print("PASS r restores factory, Up and Right wrap around")
+assert status == 0 and result(119, {**FACTORY, "D": ("Switch", True)}) in out
+status, out = run([(b"Enter flash", DOWN + RIGHT + b"\r"), done])
+assert status == 0 and result(119, {**FACTORY, "Switch": ("X", False)}) in out
+print("PASS r restores factory, Up and Right wrap around, Switch Pro turns gyro on, other types off")
 
 for keys in (b"q", b"\x1b"):
     status, out = run([(b"Enter flash", keys)])
