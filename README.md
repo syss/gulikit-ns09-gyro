@@ -52,10 +52,19 @@ On the stock NS09, holding Mode cycled X → A → D → Switch. Switch exposed 
 
 ## GuliKit firmware: `firmware.py`
 
-Run `python3 firmware.py` for the complete selection and flashing flow. It asks for the vendor updater file, prepares controller access, reads the installed version, lets you choose a protocol and gyro setting for each of the four slots and flashes automatically when selection finishes. It requests sudo for the `sg` module or access to the detected loader node only when needed. Enter passwords at sudo's terminal prompt.
+Put GuliKit's updater downloads into `updaters/` next to `firmware.py`, unchanged as downloaded:
+
+| File | Version | Use |
+|---|---|---|
+| `updaters/GuliKit_KingKong2_NS08_NS09_V1.19.zip` | 1.19 | factory or custom profiles |
+| `updaters/NS09_V1.18.zip` | 1.18 | factory 1.18 only |
+
+Git ignores `updaters/`, so the vendor files are never committed. Any name works. `firmware.py` uses every verified `.exe` or `.zip` in the folder and picks the newest. Without one there, it asks for a path.
+
+Run `python3 firmware.py` for the complete selection and flashing flow. It takes the newest updater from `updaters/`, shows the four slot menus to choose a protocol and gyro setting, then waits for the controller in upgrade mode, reads the installed version and flashes automatically. No controller is needed until the menus are done. It requests sudo for the `sg` module or access to the detected loader node only when needed. Enter passwords at sudo's terminal prompt.
 
 ```sh
-python3 firmware.py                    # guided updater, profiles and automatic flashing
+python3 firmware.py                    # newest updater from updaters/, profiles, automatic flashing
 python3 firmware.py GuliKit_V1.19.zip  # use this updater directly
 python3 firmware.py --info             # installed version only
 python3 firmware.py GuliKit_V1.19.zip --output selected.fot  # build only, no controller required
@@ -70,7 +79,7 @@ Each slot opens a menu with eight entries. These are Switch Pro, Xbox 360, Andro
 
 Switch Pro uses digital triggers. With gyro on it sends the stock native motion data. With gyro off the firmware writes zeros to all three gyro samples in each native report `0x30` and keeps acceleration, controls and the motion descriptor. The gyro capability declaration is not removed, so a host may still list gyro support. Xbox 360, Android and DirectInput have no native gyro. For these protocols gyro on enables the private USB read described under [Independent read](#independent-read), and gyro off leaves it disabled. The private read requires a compatible helper and is not automatically visible in game controller testers.
 
-The defaults are the factory mappings, Switch → Switch Pro with native gyro, X → Xbox 360, A → Android and D → DirectInput, with private gyro off. Each menu opens on its slot's factory entry. With the V1.18 updater the menus are skipped and only the factory image is offered. Press Enter in all four menus to generate the **exact original firmware** for V1.18 or V1.19, including its version, both headers, settings and every checksum. This path returns the verified original container without compiling or re-encoding. No custom build number is applied. With a ready compatible controller, flashing starts automatically after the last selection, as with custom choices.
+The defaults are the factory mappings, Switch → Switch Pro with native gyro, X → Xbox 360, A → Android and D → DirectInput, with private gyro off. Each menu opens on its slot's factory entry. With the V1.18 updater the menus are skipped and the program asks once whether to use factory V1.18. Press Enter in all four menus to generate the **exact original firmware** for V1.18 or V1.19, including its version, both headers, settings and every checksum. This path returns the verified original container without compiling or re-encoding. No custom build number is applied. With a ready compatible controller, flashing starts automatically after the last selection, as with custom choices.
 
 Any other choice, including Switch Pro with gyro off, produces a custom V1.19 image and requires the V1.19 updater. The program automatically selects revision 1 when starting from stock, or the next revision after the installed custom build. It stops at revision 99 without wrapping. Build-only mode uses revision 1 because no device version is read. The builder checks the exact stock code hash, compiles the chosen routing and refreshes the numbered metadata. Existing fixed gyro and all-Switch builds stay available through `loader.py`.
 

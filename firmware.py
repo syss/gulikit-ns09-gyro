@@ -1,6 +1,6 @@
 """Select NS09 CPU1 firmware and profile functions from a vendor updater download.
 
-  python3 firmware.py           choose an updater, select profiles and flash automatically
+  python3 firmware.py           newest updater from updaters/, select profiles, flash automatically
   python3 firmware.py UPDATER   select profiles from this .exe or .zip and flash automatically
   python3 firmware.py --info    show the installed version only
   python3 firmware.py UPDATER --output IMAGE.fot   select and save without a connected controller
@@ -36,6 +36,7 @@ UPDATER_FILES = {
 }
 OPTIONS = [(protocol, gyro) for protocol in FACTORY for gyro in (True, False)]
 NAMES = {"Switch": "Switch Pro", "X": "Xbox 360", "A": "Android", "D": "DirectInput"}
+UPDATERS = Path(__file__).with_name("updaters")  # GuliKit downloads, kept out of git
 
 
 def load_updater(path):
@@ -60,6 +61,18 @@ def load_updater(path):
     if sha256(image).hexdigest() not in STOCK_IMAGES:
         raise ValueError("Unverified firmware source. Only verified stock V1.18 and V1.19 updaters are accepted")
     return image
+
+
+def newest_updater():
+    """The verified updater in updaters/ with the highest version, or None."""
+    found = []
+    for path in sorted(UPDATERS.glob("*")):
+        try:
+            image = load_updater(path)
+        except (OSError, ValueError, zipfile.BadZipFile, zlib.error):
+            continue
+        found.append((int.from_bytes(image[0x80:0x84], "little"), path.name, path))
+    return max(found)[2] if found else None
 
 
 def validate_image(source, image):
@@ -143,15 +156,22 @@ def choose_profile(slot, default):
     return curses.wrapper(menu)
 
 
-def select_profiles(image, installed=None):
+def choose_all(image):
+    """Menus for all four slots. A V1.18 updater offers factory firmware only."""
     if image[0x80:0x84] != (119).to_bytes(4, "little"):
-        print("Custom profiles need the V1.19 updater. This updater gives factory firmware only.")
-        return profiles(image, FACTORY, None)
+        print("This updater is V1.18 and gives factory firmware only. "
+              "Profiles need the V1.19 updater in updaters/.")
+        if input("Use factory V1.18? [y/N]: ").strip().lower() != "y":
+            raise SystemExit("Cancelled.")
+        return dict(FACTORY)
     print("Choose a protocol and gyro on/off for each slot using Up/Down and Enter.")
     print("Private USB gyro on other protocols requires a helper. Standard testers may not show it.")
-    choices = {}
-    for slot in FACTORY:
-        choices[slot] = choose_profile(slot, FACTORY[slot])
+    return {slot: choose_profile(slot, FACTORY[slot]) for slot in FACTORY}
+
+
+def select_profiles(image, installed=None, choices=None):
+    if choices is None:
+        choices = choose_all(image)
     if choices == FACTORY:
         print("Factory selection. Original firmware bytes and version preserved.")
         return profiles(image, choices, None)
@@ -245,22 +265,27 @@ def main(argv):
         raise FileExistsError(f"Output already exists: {args.output}")
     updater = args.updater
     if not args.info and not updater:
-        updater = input("GuliKit updater file (.exe or .zip): ").strip()
-        if not updater:
-            raise ValueError("An updater file is required")
+        updater = newest_updater()
+        if updater is None:
+            updater = input(f"No updater in {UPDATERS}. GuliKit updater file (.exe or .zip): ").strip()
+            if not updater:
+                raise ValueError("An updater file is required")
     image = None
     if updater:
         image = load_updater(updater)
         source = image
         print(f"{updater}: GuliKit image {version(image[0x70:0x84])}, all checksums OK, "
               f"sha256 {sha256(image).hexdigest()}")
+        choices = choose_all(image)
         if args.output:
-            image = select_profiles(image)
+            image = select_profiles(image, None, choices)
             validate_image(source, image)
             print(f"Selected image {version(image[0x70:0x84])}, sha256 {sha256(image).hexdigest()}")
             with open(args.output, "xb") as output:
                 output.write(image)
             return print(f"Saved {args.output}.")
+        print("Selection done. Flashing starts as soon as the controller is found in upgrade mode "
+              "(off, USB cable in, hold Set + A).")
     path = prepare_device()
     fd = os.open(path, os.O_RDWR)
     try:
@@ -275,8 +300,7 @@ def main(argv):
             return
         if installed[:16] != image[0x70:0x80]:
             raise ValueError("The updater's image ID differs from the controller's")
-        print("Select all four profiles below. Finishing the selection starts flashing automatically.")
-        image = select_profiles(image, installed)
+        image = select_profiles(image, installed, choices)
         validate_image(source, image)
         print(f"Flashing {version(image[0x70:0x84])}, sha256 {sha256(image).hexdigest()}")
         try:

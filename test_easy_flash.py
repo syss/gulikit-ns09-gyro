@@ -6,6 +6,7 @@ import os
 import stat
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ def run(args, answers, installed=stock[0x70:0x84], forbid_write=False):
     forbid_write makes any write attempt raise AssertionError, which callers do not catch."""
     refused = AssertionError("write attempted") if forbid_write else None
     with (patch("builtins.input", side_effect=answers),
+          patch.object(firmware, "UPDATERS", Path("/nonexistent-updaters")),
           patch.object(firmware, "choose_profile", side_effect=list(FACTORY.values())),
           patch.object(firmware, "prepare_device", return_value="/dev/sg3"),
           patch.object(firmware.os, "open", return_value=43),
@@ -48,6 +50,17 @@ for reply in (b"short", bytes(20)):
         pass
     else:
         raise AssertionError("invalid device accepted")
+events = []
+with (patch.object(firmware, "choose_profile", side_effect=lambda slot, default: events.append("menu") or default),
+      patch.object(firmware, "prepare_device", side_effect=lambda: events.append("device") or "/dev/sg3"),
+      patch.object(firmware.os, "open", return_value=43), patch.object(firmware.os, "close"),
+      patch.object(firmware, "scsi", return_value=stock[0x70:0x84]),
+      patch.object(firmware, "write") as write,
+      contextlib.redirect_stdout(io.StringIO())):
+    firmware.main([sys.argv[1]])
+assert events == ["menu"] * 4 + ["device"], events
+write.assert_called_once_with(stock, fd=43)
+print("PASS (simulated) all four menus come before the controller is needed")
 print("PASS (simulated) no-argument factory selection flashes automatically, info reads only, "
       "invalid devices refused before any write, descriptor closed on every path")
 

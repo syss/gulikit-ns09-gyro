@@ -1,3 +1,4 @@
+# Whitelist. Everything else stays out, also updaters/ with GuliKit's downloads.
 *
 !/.gitignore
 !/Makefile

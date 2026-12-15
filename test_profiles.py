@@ -12,8 +12,10 @@ from loader import version
 from verify import Machine, MODES, check_update
 
 
-def cli(updater, choices, extra=()):
-    with patch.object(firmware, "choose_profile", side_effect=choices), contextlib.redirect_stdout(io.StringIO()):
+def cli(updater, choices, extra=(), answer="y"):
+    with (patch.object(firmware, "choose_profile", side_effect=choices),
+          patch("builtins.input", return_value=answer),  # only V1.18 asks: factory only, continue?
+          contextlib.redirect_stdout(io.StringIO())):
         firmware.main([updater, *extra])
 
 
@@ -25,6 +27,14 @@ for updater in sys.argv[1:]:
             out = Path(folder, "stock.fot")
             # V1.18 gives factory firmware only, so its menus must not appear.
             factory = list(cpu1.FACTORY.values()) if fot[0x80] == 119 else AssertionError("V1.18 menu shown")
+            if fot[0x80] != 119:
+                try:
+                    cli(updater, factory, ["--output", str(out)], answer="n")
+                except SystemExit:
+                    pass
+                else:
+                    raise AssertionError("V1.18 used without a yes")
+                assert not out.exists()
             cli(updater, factory, ["--output", str(out)])
             assert out.read_bytes() == fot
             try:
@@ -120,3 +130,15 @@ for updater in sys.argv[1:]:
         cli(updater, answers, ["--output", str(target)])
         assert target.read_bytes() == built
     print("PASS custom CLI save, selection serialization and automatic flash")
+with tempfile.TemporaryDirectory() as folder:
+    for updater in sys.argv[1:]:
+        Path(folder, Path(updater).name).write_bytes(Path(updater).read_bytes())
+    Path(folder, "junk.zip").write_bytes(b"not a zip")
+    Path(folder, "raw.fot").write_bytes(cpu1.container(sys.argv[-1]))
+    with patch.object(firmware, "UPDATERS", Path(folder)):
+        best = firmware.newest_updater()
+    newest = max(cpu1.container(u)[0x80:0x84] for u in sys.argv[1:])
+    assert best and firmware.load_updater(best)[0x80:0x84] == newest, best
+    with patch.object(firmware, "UPDATERS", Path(folder, "empty")):
+        assert firmware.newest_updater() is None
+print("PASS newest verified updater in updaters/ is picked, junk and raw images skipped")

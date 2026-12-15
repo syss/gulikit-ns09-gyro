@@ -82,13 +82,14 @@ with tempfile.TemporaryDirectory() as folder:
           patch.object(firmware.os, "open", return_value=43),
           patch.object(firmware.os, "close"),
           patch.object(firmware, "scsi", return_value=source[0x70:0x84]),
+          patch.object(firmware, "choose_all", return_value=mixed),
           patch.object(firmware, "select_profiles", return_value=bad),
           patch.object(firmware, "write") as write,
           contextlib.redirect_stdout(io.StringIO())):
         try:
             firmware.main([str(updater)])
-        except ValueError:
-            pass
+        except ValueError as error:
+            assert "outside the profile hooks" in str(error), error
         else:
             raise AssertionError("unexpected valid-CRC code change reached writer")
         write.assert_not_called()
