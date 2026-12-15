@@ -1,12 +1,153 @@
 # GuliKit KingKong 2 Pro (NS09): gyro in every mode
 
-Experimental gyro support for CPU1 **V1.18 and V1.19**. The project builds a complete image from a matching GuliKit updater. No vendor firmware is included.
+`firmware.py` builds custom firmware for the KingKong 2 Pro (NS09), CPU1 **V1.18 or V1.19**, and flashes it over USB from Linux. Each of the four modes (Switch, X, A, D) can run as Switch Pro Controller with native gyro, Xbox 360, Android or DirectInput. Each type can also get its own name. The image is built from GuliKit's own updater; no vendor firmware is included.
 
-> **Hardware status** — The new all-Switch Pro build **1.19.1** has passed offline tests only. A wired NS09 booted the earlier V1.19 gyro build and returned fresh three-axis samples in A mode on Linux. See [hardware observations](#hardware-observations).
->
-> **Recovery risk** — CPU1 contains the USB loader. A failed boot may disable Set + A recovery permanently. There is no known firmware read-back command. **Never flash `gyro.bin`, `gyro119.bin` or `switch119.bin`.** They are sparse overlays with zero-filled gaps.
+> **Recovery risk** — CPU1 contains the USB loader. A failed boot may disable Set + A recovery permanently. There is no known firmware read-back command. One custom build has run on hardware so far, see [Tested on hardware](#tested-on-hardware).
 
-## Switch Pro in every slot
+## Quick start
+
+You need Linux, Python 3.10 or newer, sudo rights, a USB cable, a terminal of at least 80 × 24 characters and GuliKit's updater for V1.19 ([download](https://www.gulikit.com/newsinfo/593338.html), image CAPTCHA) or V1.18 ([download](https://gulikit.ru/download.html)). No compiler, no extra Python packages.
+
+```sh
+git clone https://github.com/syss/gulikit-ns09-gyro
+cd gulikit-ns09-gyro
+mkdir -p updaters
+cp ~/Downloads/GuliKit_KingKong2_NS08_NS09_V1.19.zip updaters/   # unchanged, any file name
+python3 firmware.py
+```
+
+1. Choose with the arrow keys. For gyro in every mode, set all four mode rows to Switch Pro (gyro switches on with it).
+2. Press Enter. The build is checked, then the screen waits for the controller.
+3. Put the controller into upgrade mode:
+   1. Turn the controller off.
+   2. Connect it to this computer with the USB cable.
+   3. Hold Set + A until the screen shows the controller.
+4. If sudo asks, enter your password. The screen steps aside for the prompt and comes back.
+5. Flashing starts by itself and takes about seven seconds. The controller restarts. Press any key to exit.
+
+Loader error 7 means this upgrade-mode session was already used. Double-click Mode to leave it, then start again at step 3.
+
+To go back to the original firmware, press `r` and Enter. Factory choices flash GuliKit's image byte for byte.
+
+```text
+GuliKit NS09 firmware
+
+Firmware      1.19                    GuliKit_KingKong2_NS08_NS09_V1.19.zip
+Switch mode   Switch Pro              factory  gyro on  native gyro
+X mode        Switch Pro              changed  gyro on  native gyro
+A mode        Switch Pro              changed  gyro on  native gyro
+D mode      < Switch Pro            > changed  gyro on  native gyro
+Names, shown over USB and Bluetooth
+Switch Pro    KingKong 2 Pro          changed  a Switch may want Pro Controller
+Xbox 360      Controller              factory  not used by any mode
+Android       GuliKit Controller A    factory  not used by any mode
+DirectInput   GuliKit Controller D    factory  not used by any mode
+
+Result      custom 1.19.N, N = installed custom build + 1, else 1
+Up/Down row  Left/Right change  g gyro  r factory/back  Enter flash  q quit
+───────────────────────────────────────────────────────────────────────────────
+```
+
+After Enter the log below the line shows the checks, the upgrade-mode steps and the progress:
+
+```text
+───────────────────────────────────────────────────────────────────────────────
+Build checked: custom profiles
+Put the controller into upgrade mode:
+  1. Turn the controller off.
+  2. Connect it to this computer with the USB cable.
+  3. Hold Set + A until it shows up here.
+  Loader error 7 earlier? Double-click Mode, then start again at 1.
+Waiting for the controller...
+```
+
+| Key | Action |
+|---|---|
+| Up / Down | Move between the Firmware row, the four mode rows and the four name rows |
+| Left / Right | Firmware row: other updater. Mode row: Switch Pro (gyro on), Xbox 360, Android, DirectInput (gyro off). Name row: stock name or a suggestion |
+| g | Gyro on or off for the selected mode |
+| r | Factory choices and names; press again to get the ones from before |
+| Typing on a name row | The first letter replaces the shown name, Backspace deletes. Letters type here, so quit with Escape |
+| Enter | Flash, or save with `--output` |
+| q / Escape | Quit without writing (on name rows only Escape). While waiting for the controller: cancel |
+
+## Choices
+
+| Type | USB ID | Gyro on | Gyro off |
+|---|---|---|---|
+| Switch Pro | `057e:2009` | Native Switch motion in report `0x30` | Gyro samples zeroed, acceleration kept |
+| Xbox 360 | `045e:028e` | Private USB read, needs a helper, see [Independent read](#independent-read) | Stock |
+| Android | `0079:181c` | Same private read | Stock |
+| DirectInput | `0079:0122` | Same private read | Stock |
+
+Switch Pro uses the stock Switch Pro descriptors, controls and radio profile, with digital triggers. Each mode keeps its own pairing storage. Switch Pro with gyro off keeps the gyro capability declaration, so a host may still list gyro support. The private read of the other types is not visible in game controller testers.
+
+**Names.** Each type has its own name, sent as the USB product string and as the Bluetooth name. A mode shows the name of the type it runs as. The new name must fit in the stock one's space: Switch Pro 14, Xbox 360 10, Android 20, DirectInput 20 printable ASCII characters, no leading or trailing space. Drivers that know a controller by its USB ID, such as Linux's `hid-nintendo` and `xpad`, SDL and Steam, keep their own name for it. Linux's generic HID driver shows the manufacturer first: an Android type named `Android` appears as `ZhiXu Android`. A Nintendo Switch console may expect `Pro Controller`, especially over Bluetooth; this is untested. The Switch Pro manufacturer stays `Nintendo Co., Ltd.`.
+
+**Version numbers.** Factory choices and names in every row give the exact original firmware of the chosen version. Anything else builds a custom image numbered 1.18.1–1.18.99 or 1.19.1–1.19.99: the installed custom build of the same series plus one, otherwise 1, so the loader never declines it as identical. It stops at 99. `--output` uses 1 because no controller is read. Custom mappings cannot be read back through the loader.
+
+## Tested on hardware
+
+| Build | Result |
+|---|---|
+| `firmware.py`, custom 1.19.1, Switch Pro with gyro in all four modes | Flashed from Linux on 15 December 2026, works on Android. Mode, connection and gyro were not recorded. |
+| Stock V1.18 ↔ stock V1.19 | Flashed from Linux in both directions; restarted normally. |
+| Fixed gyro V1.19 (`loader.py`) | Private USB gyro read on Linux in A mode, alongside the normal controls. |
+
+Everything else has been checked offline only: the other type mixes, gyro off, the names, V1.18 custom builds, Bluetooth, and a Nintendo Switch as host. Details under [Hardware observations](#hardware-observations).
+
+## Safety checks
+
+Only GuliKit's `.exe` or downloaded `.zip` is accepted. Both the updater EXE and the FOT image inside it are pinned by SHA-256 to stock V1.18 or V1.19 (see [Reproduce](#reproduce)). Sparse overlays, raw FOT files, unknown sources and modified or corrupted images are refused before any device access. A newer GuliKit release must be analyzed and verified before its fingerprint is added. **Never flash `gyro.bin`, `gyro119.bin` or `switch119.bin`.** They are sparse overlays with zero-filled gaps.
+
+Before saving or flashing a custom image, `firmware.py` decodes it again and checks every CRC, the product ID and the version series. Decoded code may differ from stock only in:
+
+- the profile hooks;
+- the routine padding: V1.18 0x43e40–0x44000, V1.19 0x44040–0x44200;
+- the four USB product strings: Switch Pro 30 bytes at 0x10660, Xbox 360 22 at 0x107c4, Android 42 at 0x10608, DirectInput 42 at 0x105dc;
+- the Bluetooth name table, 92 bytes at 0x40330 (V1.18) or 0x40530 (V1.19), without the closing zero of each name.
+
+Resources must be identical. In the settings area only the installed version and its balancing byte may change. The complete image must also equal a fresh numbered rebuild from the stock container and the checked code. An image with valid CRCs that fails any of these checks is refused. The checks do not show that a custom image boots or behaves correctly.
+
+A custom build copies the compiled hooks and routines from `profiles.json`, which `cpu1.py` pins by SHA-256, and writes the chosen USB and radio identities, X flags and gyro masks into their `li` instructions. Both gyro masks always use the 32-bit `li`, so the layout is the same for every choice. `test_profiles.py` checks that the result equals Clang's build of `gyro.S` byte for byte for 113 choice sets per version; a one-off run compared all 4096 choice sets of both versions, all identical. The routines go into blank padding at 0x43e40 (V1.18) or 0x44040 (V1.19); all hook sites are byte-identical in both versions.
+
+**Enter starts flashing as soon as the controller is found, with no second confirmation.** The program refuses a different product ID. Sudo failure, invalid images, disconnection and loader errors stop the operation and show in the log. For access, the program holds the loader node with an `O_PATH` descriptor, checks that it is still the same SCSI generic device and lets sudo `chown` that held node through `/proc`, so a node replaced in between is never changed. Device access lasts until that USB node is removed. The same open device handle is used for the version read and the write. This program never inserts a downgrade automatically.
+
+## Command line and tests
+
+```sh
+python3 firmware.py                        # one screen: firmware, modes, names, flash
+python3 firmware.py GuliKit_V1.19.zip      # only this updater
+python3 firmware.py --output selected.fot  # same screen, Enter saves, no controller needed
+python3 firmware.py --info                 # installed version only
+python3 test_firmware.py UPDATER...        # offline: image found and checked, damaged copy refused
+python3 test_profiles.py V1.18.exe V1.19.exe  # profile, name and factory-image checks in the emulator (needs Clang, Unicorn)
+python3 test_easy_flash.py V1.19.exe       # simulated device access, sudo and flashing
+python3 test_terminal.py                   # the real screen in a pseudoterminal, controller mocked
+python3 test_flash_guard.py V1.19.exe      # unsafe inputs and unexpected changes never reach the writer (make overlays first)
+```
+
+`--output` applies the same checks, saves a new file without accessing a device and refuses to overwrite an existing file. Clang and LLD are needed only to change `gyro.S` and for the tests; see [Reproduce](#reproduce).
+
+## Found in the stock firmware
+
+Read from the V1.19 disassembly, not checked on hardware unless a test above says so. Offsets are in decoded XCOD; RAM data at 0x17400 and up is copied from XCOD 0x200 and up.
+
+| What | Where | Details |
+|---|---|---|
+| Player lights | 0x42a0, 0x4302, 0x8aee | The four lights show the mode until a host sets a player number (bit 0 = light 1, as in the Switch command). USB, by identity: Switch light 1, X lights 1 + 4, A and D lights 2 + 3. Bluetooth, by radio profile (table at RAM 0x17530): Switch light 1, X and A lights 2 + 3, D lights 1 + 4. Searching and pairing use other blink tables, not traced. The Switch "set player lights" command (subcommand 0x30) replaces this; a request to blink is shown as steady lights. With Switch Pro in a mode, that mode shows light 1 until the host sets the player number, so the lights no longer tell the modes apart. |
+| Switch device info | 0x8672 | Subcommand 0x02 answers firmware 3.48, type Pro Controller. |
+| Switch colours | 0x892c | 12 colour bytes copied into the Switch SPI data: body `323232`, buttons and grips `ffffff`, as on the black Pro Controller. |
+| HOME light | 0x8712 | Subcommand 0x38 stores the 25-byte HOME light pattern. |
+| Host check | 0x2ea4 | Compares a 32-byte name with `Nintendo Switch`, `iPhone` and `iPad` and sets a flag at RAM 0x112f1 (0x00, 0xe0, 0xe0, else 0xc0). What the flag changes was not traced. |
+| Bluetooth names | 0x40530 | Switch `Pro Controller`, X `GuliKit Controller XW`, A `Xbox Wireless Controller`, D `GuliKit Controller DW`. Over Bluetooth the Android type presents itself as an Xbox controller. |
+| Other identity strings | 0x40705–0x40d45 | Bluetooth service records `Xbox Bluetooth Gamepad` with `Microsoft Corporation`, `Wireless Gamepad` and `Wireless Gamepad PnP Server` with `Nintendo`, two `GamePad` records with `ZhiXu Tech.`. USB manufacturer of X, A and D: `ZhiXu`. Serials: Switch `000000000001`, X `1187A89`. |
+
+## Fixed builds with `loader.py`
+
+Before `firmware.py`, fixed builds were made with `loader.py`: the gyro builds and the all-Switch build. They stay available.
+
+### Switch Pro in every slot
 
 Build **1.19.1** uses the original Switch Pro USB identity (`057e:2009`), HID descriptors, button and stick mapping, and motion data in report `0x30` for Switch, X, A and D. All four slots select the Pro Controller radio profile and retain their own pairing storage offsets. This replaces XInput and Android-specific mode behavior, including analog trigger values. Switch uses digital triggers.
 
@@ -19,7 +160,7 @@ python3 loader.py build /path/to/V1.19.exe switch-pro-1.19.1.fot --switch-pro 1
 
 The last argument is the revision, 1–99. Use a new number for each changed build. The same source and number reproduce the same image. The original updater is required. The Switch Pro build starts from stock V1.19 and omits the private USB request. Only 16 decoded code bytes change. The selector at 0x7474 routes physical values 1, 2 and 3 to the stock Switch path after latching the real slot. The radio setup at 0x15b04–0x15b97 keeps the original storage reads.
 
-### Build numbers and direct updates
+#### Build numbers and direct updates
 
 The device uses a numeric version. `loader.py info` displays 11901 as `1.19.1`. GuliKit's two-part display may show `119.01`. The builder updates the FOT version at 0x80, its header copy and the installed version at 0x584e4. It balances the 64-byte settings record at 0x584c0 to a zero byte sum and refreshes the CRCs. The stock loader code, image ID, resources and other settings are unchanged.
 
@@ -33,7 +174,7 @@ The original loader routines in Unicorn read the new version and accepted the he
 
 The emulator compared 144 native input reports with stock Switch through D → X → A → Switch → X → D. Cold starts in each slot matched stock Switch descriptors, controls and radio identity. Physical reconnects, host negotiation, Bluetooth pairing and tester compatibility still need hardware checks.
 
-## Original gyro builds
+### Original gyro builds
 
 | Physical slot | Target | USB controls | Gyro |
 |---|---|---|---|
@@ -46,130 +187,33 @@ Switch uses the normal Switch Pro motion protocol. X, A and D require a helper t
 
 On the stock NS09, holding Mode cycled X → A → D → Switch. Switch exposed a separate IMU on Linux and SDL saw changes on all three gyro axes. With stock aim assist enabled, tilting while holding ZL moved the right stick in every mode. Rotation alone left the captured X, A and D input packets unchanged. Disable assist when testing whether gyro and stick motion are independent.
 
-## Credits
+### Routing D to XInput
 
-[OpenAI's gpt-6.3-astra](https://openai.com/) (in Codex, xhigh reasoning) decoded the CPU1 updater, found the mode selector and wrote the first emulated gyro read, on 14 December 2026. Claude (Anthropic) finished the D-mode change, the tests and this release.
+At 0x747a physical selector 2 branches to the original X path at 0x7484. Both slots then use the Xbox VID/PID, descriptors and 20-byte report builder. The physical selector is retained. At 0x15b94 the separate Bluetooth setup selects X’s radio identity while keeping D’s own storage locations. The test intercepts the storage calls and compares their offsets and lengths without accessing pairing data.
 
-## GuliKit firmware: `firmware.py`
+The USB gyro read requires the most recent physical slot at 0x112d2 to agree with the version-specific latch and the USB identity (X and D 91, A 90). A mismatch during a mode change is rejected.
 
-### Requirements
+### Independent read
 
-| Needed | For | Install on Debian or Ubuntu |
-|---|---|---|
-| Linux | USB access to the controller's loader through SCSI generic (`sg`) | |
-| Python 3.10 or newer | the program; standard library only, including `curses` | `sudo apt install python3` |
-| sudo rights | loading the `sg` module and opening the controller's device; asked only when needed | |
-| Terminal of at least 80 × 20 characters | the screen | |
-| USB cable | flashing | |
-| GuliKit updater `.zip` or `.exe` | the firmware itself; see below | |
+[XInput gamepad state](https://learn.microsoft.com/en-us/windows/win32/api/xinput/ns-xinput-xinput_gamepad) lacks gyro fields. The experiment keeps the normal X and A control reports intact and reads motion on endpoint zero.
 
-No compiler is needed, also not for custom choices. `gyro.S` is compiled once per version into `profiles.json`, and `firmware.py` fills in the chosen types and gyro bits. Clang and LLD are needed only to change `gyro.S` and for the tests; see [Reproduce](#reproduce).
+The branches at 0xfa50 and 0x15b94 use the added code listed above. Only a standard device GET_DESCRIPTOR request for private string index 0x47 and language 0x0409 can return motion. The firmware rejects it outside X/A/D, in the alternate USB personality, or while motion processing is suspended. The upper half of the 64-byte EP0 buffer temporarily holds the answer. The original handler bounds the transfer by the requested length.
 
-### Updaters
-
-Put GuliKit's updater downloads into `updaters/` next to `firmware.py`, unchanged:
-
-| File | Version |
+| Bytes | Meaning |
 |---|---|
-| `updaters/GuliKit_KingKong2_NS08_NS09_V1.19.zip` | 1.19 |
-| `updaters/NS09_V1.18.zip` | 1.18 |
+| 0–3 | 12 03 47 00 in hex, an 18-byte string starting with G |
+| 4–5 | frame counter modulo 256 encoded as U+0100 plus the byte |
+| 6–17 | six bytes of signed little-endian Switch gyro X/Y/Z, each encoded the same way |
 
-Git ignores `updaters/`. Any file name works. Only verified updaters show up.
+`motion.c` returns the frame counter and three raw axes. On [Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_get_descriptor_from_node_connection) it reads through the parent hub handle and port. On [Android](https://developer.android.com/reference/android/hardware/usb/UsbDeviceConnection#getFileDescriptor()) it accepts a native descriptor from an authorized USB connection. Games need a compatible reader.
 
-### Screen
+### Linux X
 
-Choosing: every mode set to Switch Pro (gyro switches on with it), the Name row selected and renamed.
+`linux_gyro.py` opens an authorized Linux usbfs node, checks the X-mode IDs and manufacturer, and requests only the private motion descriptor. It leaves the gamepad interface attached to [xpad](https://github.com/torvalds/linux/blob/master/drivers/input/joystick/xpad.c). It does not expose an SDL or Steam gyro automatically.
 
-```text
-GuliKit NS09 firmware
+With compatible firmware, build `make motion.so`, then use `python3 linux_gyro.py /dev/bus/usb/BBB/DDD` with the actual USB node. Hold still for 100 fresh samples to measure bias. Repeated counters are skipped. A stale stream, failed read or excess movement during calibration stops the helper. Stock firmware lacks this read.
 
-Firmware      1.19               GuliKit_KingKong2_NS08_NS09_V1.19.zip
-Switch mode   Switch Pro         factory  gyro on   native gyro
-X mode        Switch Pro         changed  gyro on   native gyro
-A mode        Switch Pro         changed  gyro on   native gyro
-D mode        Switch Pro         changed  gyro on   native gyro
-Name        < KingKong 2 Pro_ >  changed  a Switch may expect Pro Controller
-
-Result      custom 1.19.N, N = installed custom build + 1, else 1
-type the name  Backspace delete  Left/Right suggestion  Enter flash  Esc quit
-───────────────────────────────────────────────────────────────────────────────
-```
-
-After Enter: the build is checked and the log below the line shows the upgrade-mode steps.
-
-```text
-GuliKit NS09 firmware
-
-Firmware      1.19               GuliKit_KingKong2_NS08_NS09_V1.19.zip
-Switch mode   Switch Pro         factory  gyro on   native gyro
-X mode        Switch Pro         changed  gyro on   native gyro
-A mode        Switch Pro         changed  gyro on   native gyro
-D mode        Switch Pro         changed  gyro on   native gyro
-Name          KingKong 2 Pro     changed  a Switch may expect Pro Controller
-
-Result      custom 1.19.N, N = installed custom build + 1, else 1
-q cancels while waiting for the controller
-───────────────────────────────────────────────────────────────────────────────
-Build checked: custom profiles
-Put the controller into upgrade mode:
-  1. Turn the controller off.
-  2. Connect it to this computer with the USB cable.
-  3. Hold Set + A until it shows up here.
-  Loader error 7 earlier? Double-click Mode, then start again at 1.
-Waiting for the controller...
-```
-
-### Flash
-
-1. Run `python3 firmware.py`. It opens one screen with a Firmware row and the four mode rows.
-2. Choose the firmware, each mode's type and gyro, and the name (keys below). No controller is needed yet.
-3. Press Enter. The build is checked, then the screen waits for the controller.
-4. Put the controller into upgrade mode:
-   1. Turn the controller off.
-   2. Connect it to this computer with the USB cable.
-   3. Hold Set + A until the screen shows the controller.
-5. If sudo asks, enter your password. The screen steps aside for the prompt and comes back.
-6. Flashing starts by itself. The log below the rows shows progress and the result. Press any key to exit.
-
-Loader error 7 means this upgrade-mode session was already used. Double-click Mode to leave it, then start again at step 4.
-
-| Key | Action |
-|---|---|
-| Up / Down | Move between the Firmware row, the mode rows and the Name row |
-| Left / Right | Firmware row: other updater. Mode row: Switch Pro (gyro on), Xbox 360, Android, DirectInput (gyro off) |
-| g | Gyro on or off for the selected mode |
-| r | Back to factory choices and name; press again to get the ones from before |
-| Name row | Type the Switch Pro name: the first letter replaces a suggestion, Backspace deletes, Left/Right offers `Pro Controller` and `KingKong 2 Pro`. Letters type here, so quit with Escape |
-| Enter | Flash, or save with `--output` |
-| q / Escape | Quit without writing (on the Name row only Escape). While waiting for the controller: cancel |
-
-```sh
-python3 firmware.py                    # one screen: firmware, modes, flash
-python3 firmware.py GuliKit_V1.19.zip  # only this updater
-python3 firmware.py --output selected.fot  # same screen, Enter saves, no controller needed
-python3 firmware.py --info             # installed version only
-python3 test_firmware.py UPDATER...    # offline: image found and checked, damaged copy refused
-python3 test_profiles.py V1.18.exe V1.19.exe  # offline profile and factory-image checks, both versions (needs Clang)
-python3 test_easy_flash.py V1.19.exe   # simulated device access, sudo and flashing
-python3 test_terminal.py               # the real screen in a pseudoterminal, controller mocked
-python3 test_flash_guard.py V1.19.exe  # unsafe inputs and unexpected changes never reach the writer (make overlays first)
-```
-
-The screen needs at least 80 × 20 characters. Each mode row shows its type, gyro on or off, `factory` or `changed`, and a short gyro note. The Result row shows what Enter builds.
-
-The Name row renames the Switch Pro type, 1 to 14 printable ASCII characters. It changes two spots: the USB product string (manufacturer stays `Nintendo Co., Ltd.`) and the Bluetooth name. A host shows it in its USB and Bluetooth device lists. Drivers that know the controller by its USB ID, such as Linux's `hid-nintendo`, SDL and Steam, keep their own name for it. A Nintendo Switch console may expect `Pro Controller`, especially over Bluetooth; this is untested. The flash guard allows changes in exactly these two spots. A name change alone also builds a custom version. Other types keep their names.
-
-Pairing storage stays with the physical mode. Bluetooth transports and hardware reconnections still require testing.
-
-Switch Pro uses digital triggers. With gyro on it sends the stock native motion data. With gyro off the firmware writes zeros to all three gyro samples in each native report `0x30` and keeps acceleration, controls and the motion descriptor. The gyro capability declaration is not removed, so a host may still list gyro support. Xbox 360, Android and DirectInput have no native gyro. For these, gyro on enables the private USB read described under [Independent read](#independent-read). That read needs a compatible helper and is not visible in game controller testers.
-
-Factory choices in every mode give the **exact original firmware** of the chosen version, V1.18 or V1.19, byte for byte and without compiling. Any other choice builds a custom image on that version, numbered 1.18.1–1.18.99 or 1.19.1–1.19.99. The number is the installed custom build of the same series plus one, otherwise 1, so the loader never declines it as identical. It stops at 99 without wrapping. `--output` uses 1 because no controller is read. All hook sites are byte-identical in stock V1.18 and V1.19. The routines go into blank padding at 0x43e40 (V1.18) or 0x44040 (V1.19). The fixed gyro and all-Switch builds stay available through `loader.py`.
-
-Before saving or flashing a custom image, `firmware.py` decodes it again and checks every CRC, the product ID and the version series. Decoded code may differ from stock only in the profile hooks, in that padding (V1.18 0x43e40–0x44000, V1.19 0x44040–0x44200) and in the two Switch Pro name spots (USB string descriptor 30 bytes at 0x10660; Bluetooth name 15 bytes at 0x40330 on V1.18, 0x40530 on V1.19). Resources must be identical. In the settings area only the installed version and its balancing byte may change. The complete image must also equal a fresh numbered rebuild from the stock container and the checked code. An image with valid CRCs that fails any of these checks is refused. The checks do not show that a custom image boots or behaves correctly. One custom mapping, Switch Pro in all four modes, has run on hardware (see [hardware observations](#hardware-observations)). The others have passed offline tests only.
-
-The updater must be GuliKit's `.exe` or downloaded `.zip`. Both the updater EXE and the FOT image inside it are pinned by SHA-256 to the stock V1.18 or V1.19 image listed under [Reproduce](#reproduce). Sparse overlays, raw FOT files, unknown sources and modified or corrupted images are refused before any device access. A newer GuliKit release must be analyzed and verified before its fingerprint is added. The lower-level reader in `cpu1.py` still recognizes any container with a FOT tag and valid checksums. That does not make it eligible for flashing. The program refuses a different product ID. **Enter starts flashing as soon as the controller is found, with no second confirmation.** Sudo failure, invalid images, disconnection and loader errors stop the operation and show in the log. For access, the program holds the loader node with an `O_PATH` descriptor, checks that it is still the same SCSI generic device and lets sudo `chown` that held node through `/proc`, so a node replaced in between is never changed. Device access lasts until that USB node is removed. The same open device handle is used for the version read and write.
-
-`--output` only builds. It applies the same checks, saves a new file without accessing a device and refuses to overwrite an existing file. Factory and custom builds need Python 3 only. A custom build copies the compiled hooks and routines from `profiles.json`, which `cpu1.py` pins by SHA-256, and writes the chosen USB and radio identities, X flags and gyro masks into their `li` instructions. Both gyro masks always use the 32-bit `li`, so the layout is the same for every choice. `test_profiles.py` checks that the result equals Clang's build of `gyro.S` byte for byte for 113 choice sets per version. A one-off run compared all 4096 choice sets of both versions, all identical. Installed custom mappings cannot be read back through the loader. This program never inserts a downgrade automatically.
+The helper serves motion only on loopback UDP port 26760. Select [DSU/Cemuhook](https://v1993.github.io/cemuhook-protocol/) slot zero for gyro in a compatible emulator and use the normal Linux gamepad for controls. Sensitivity uses [SDL’s Switch fallback](https://github.com/libsdl-org/SDL/blob/release-3.4.22/src/joystick/hidapi/SDL_hidapi_switch.c) until measured. Pitch, yaw and roll follow Dolphin’s [SDL axes](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/SDL/SDLGamepad.h) and [DSU signs](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPClient.cpp). Only gyro is supplied. Acceleration fields are zero.
 
 ## Reproduce
 
@@ -216,40 +260,6 @@ Offsets below are in decoded XCOD. The emulator mirrors the startup copies into 
 | D | 2 | 92 / 2 | 0079:0122 | 108c0 / 10894 / 10824 | 8 |
 
 At 0x7e40 the firmware copies the first 12 frame bytes. When 0x10fd3 is clear, 0x831e rotates history, swaps the first two axes and reverses the new first axis. The Switch motion copy at 0x16bdc reads 36 bytes from RAM 0x11300. The latest gyro starts at 0x11306. X builds its report at 0xf288, A at 0xf78a and D at 0xf6de.
-
-## Routing D to XInput
-
-At 0x747a physical selector 2 branches to the original X path at 0x7484. Both slots then use the Xbox VID/PID, descriptors and 20-byte report builder. The physical selector is retained. At 0x15b94 the separate Bluetooth setup selects X’s radio identity while keeping D’s own storage locations. The test intercepts the storage calls and compares their offsets and lengths without accessing pairing data.
-
-The USB gyro read requires the most recent physical slot at 0x112d2 to agree with the version-specific latch and the USB identity (X and D 91, A 90). A mismatch during a mode change is rejected.
-
-## Independent read
-
-[XInput gamepad state](https://learn.microsoft.com/en-us/windows/win32/api/xinput/ns-xinput-xinput_gamepad) lacks gyro fields. The experiment keeps the normal X and A control reports intact and reads motion on endpoint zero.
-
-The branches at 0xfa50 and 0x15b94 use the added code listed above. Only a standard device GET_DESCRIPTOR request for private string index 0x47 and language 0x0409 can return motion. The firmware rejects it outside X/A/D, in the alternate USB personality, or while motion processing is suspended. The upper half of the 64-byte EP0 buffer temporarily holds the answer. The original handler bounds the transfer by the requested length.
-
-| Bytes | Meaning |
-|---|---|
-| 0–3 | 12 03 47 00 in hex, an 18-byte string starting with G |
-| 4–5 | frame counter modulo 256 encoded as U+0100 plus the byte |
-| 6–17 | six bytes of signed little-endian Switch gyro X/Y/Z, each encoded the same way |
-
-`motion.c` returns the frame counter and three raw axes. On [Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_get_descriptor_from_node_connection) it reads through the parent hub handle and port. On [Android](https://developer.android.com/reference/android/hardware/usb/UsbDeviceConnection#getFileDescriptor()) it accepts a native descriptor from an authorized USB connection. Games need a compatible reader.
-
-## Linux X
-
-`linux_gyro.py` opens an authorized Linux usbfs node, checks the X-mode IDs and manufacturer, and requests only the private motion descriptor. It leaves the gamepad interface attached to [xpad](https://github.com/torvalds/linux/blob/master/drivers/input/joystick/xpad.c). It does not expose an SDL or Steam gyro automatically.
-
-With compatible firmware, build `make motion.so`, then use `python3 linux_gyro.py /dev/bus/usb/BBB/DDD` with the actual USB node. Hold still for 100 fresh samples to measure bias. Repeated counters are skipped. A stale stream, failed read or excess movement during calibration stops the helper. Stock firmware lacks this read.
-
-The helper serves motion only on loopback UDP port 26760. Select [DSU/Cemuhook](https://v1993.github.io/cemuhook-protocol/) slot zero for gyro in a compatible emulator and use the normal Linux gamepad for controls. Sensitivity uses [SDL’s Switch fallback](https://github.com/libsdl-org/SDL/blob/release-3.4.22/src/joystick/hidapi/SDL_hidapi_switch.c) until measured. Pitch, yaw and roll follow Dolphin’s [SDL axes](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/SDL/SDLGamepad.h) and [DSU signs](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPClient.cpp). Only gyro is supplied. Acceleration fields are zero.
-
-## Evidence limits
-
-The tests use real USB descriptors and captures, synthetic internal frames, and known controls at the report builders. The Switch test covers buttons, sticks and the motion copy. It skips pairing and the full Switch gamepad handshake. Hardware reconfiguration, ROM memcpy, interrupts and bus timing are outside the emulation. The Linux simulation exercises the C decoder and a real loopback UDP exchange. A separate client built using [Dolphin’s protocol header](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPProto.h) validated slot discovery and gyro data. It skips actual USB access and the Dolphin application.
-
-The hardware run below covers A on Linux. Remaining checks include X and D motion, the patched Switch handshake, Android USB access, Windows XInput binding on D, Linux DSU with a real game, calibration, Bluetooth pairing and firmware aim assist. Set + A recovery after a failed boot is unproven. The loader's `8087:1024` descriptor and SCSI names reside in CPU1 itself.
 
 ## Updater notes
 
@@ -322,6 +332,16 @@ The private descriptor confirmed the patch was running. Linux read it alongside 
 | Select D from A | A disconnected. No replacement USB device appeared on the port before testing stopped. The cause is unknown. D as XInput is verified only in emulation. |
 
 Two quiet intervals included an isolated X reading of −199 near a baseline of −58. Sample consistency during frame updates still needs investigation. The D reconnect is the first hardware check to repeat.
+
+## Evidence limits
+
+The tests use real USB descriptors and captures, synthetic internal frames, and known controls at the report builders. The Switch test covers buttons, sticks and the motion copy. It skips pairing and the full Switch gamepad handshake. Hardware reconfiguration, ROM memcpy, interrupts and bus timing are outside the emulation. The Linux simulation exercises the C decoder and a real loopback UDP exchange. A separate client built using [Dolphin’s protocol header](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/InputCommon/ControllerInterface/DualShockUDPClient/DualShockUDPProto.h) validated slot discovery and gyro data. It skips actual USB access and the Dolphin application.
+
+The hardware run below covers A on Linux. Remaining checks include X and D motion, the patched Switch handshake, Android USB access, Windows XInput binding on D, Linux DSU with a real game, calibration, Bluetooth pairing and firmware aim assist. Set + A recovery after a failed boot is unproven. The loader's `8087:1024` descriptor and SCSI names reside in CPU1 itself.
+
+## Credits
+
+[OpenAI's gpt-6.3-astra](https://openai.com/) (in Codex, xhigh reasoning) decoded the CPU1 updater, found the mode selector and wrote the first emulated gyro read, on 14 December 2026. Claude (Anthropic) finished the D-mode change, the tests and this release.
 
 ## License
 
