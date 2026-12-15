@@ -1,0 +1,105 @@
+"""Offline profile and selector checks. Run with the stock V1.18 and V1.19 updaters."""
+import contextlib
+import io
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import cpu1
+import firmware
+from loader import version
+from verify import Machine, MODES, check_update
+
+
+def cli(updater, answers, extra=()):
+    with patch("builtins.input", side_effect=answers), contextlib.redirect_stdout(io.StringIO()):
+        firmware.main([updater, *extra])
+
+
+for updater in sys.argv[1:]:
+    fot = cpu1.container(updater)
+    with patch.object(cpu1.subprocess, "run", side_effect=AssertionError("factory compiled")):
+        assert cpu1.profiles(fot, cpu1.FACTORY, None) == fot
+        with tempfile.TemporaryDirectory() as folder, patch.object(firmware, "find", side_effect=AssertionError("device access")):
+            out = Path(folder, "stock.fot")
+            cli(updater, [""] * 7, ["--output", str(out)])
+            assert out.read_bytes() == fot
+            try:
+                cli(updater, [""] * 7, ["--output", str(out)])
+            except FileExistsError:
+                pass
+            else:
+                raise AssertionError("existing file overwritten")
+    print("PASS factory CLI and builder byte identity", updater, version(fot[0x70:0x84]))
+    if fot[0x80] != 119:
+        try:
+            cpu1.profiles(fot, {s: ("X", True) for s in cpu1.FACTORY}, 3)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsupported custom base accepted")
+        continue
+    stock, resources = cpu1.check(fot)
+    for protocol in cpu1.FACTORY:
+        choices = {slot: (protocol, True) for slot in cpu1.FACTORY}
+        image = cpu1.profiles(fot, choices, 3)
+        code, res = cpu1.check(image)
+        assert resources == res and version(image[0x70:0x84]) == "1.19.3"
+        for slot in cpu1.FACTORY:
+            trial, reference, physical = Machine(code), Machine(stock), Machine(stock)
+            trial.select(slot, protocol)
+            reference.select(protocol)
+            physical.select(slot)
+            radio, reads = trial.radio()
+            assert radio == reference.radio()[0] and reads == physical.radio()[1]
+            for kind in (1, 2):
+                assert trial.descriptor(kind) == reference.descriptor(kind)
+            if protocol != "X":
+                assert trial.descriptor(0x22) == reference.descriptor(0x22)
+            for index in range(4):
+                assert trial.descriptor(3, index) == reference.descriptor(3, index)
+            for controls in (bytes(11), bytes([255]) * 11):
+                assert trial.report(protocol, controls, (120, -240, 360)) == reference.report(protocol, controls, (120, -240, 360))
+                trial.motion(protocol != "Switch")
+        print("PASS all physical slots mapped to", protocol, "controls, descriptors, radio, pairing offsets and gyro")
+    mixed = {"Switch": ("A", True), "X": ("Switch", True), "A": ("D", False), "D": ("X", True)}
+    image = cpu1.profiles(fot, mixed, 4)
+    code, _ = cpu1.check(image)
+    trial = Machine(code)
+    for slot in ("D", "X", "A", "Switch", "D"):
+        protocol, motion = mixed[slot]
+        trial.select(slot, protocol)
+        trial.radio()
+        trial.report(protocol, bytes(11), (120, -240, 360))
+        trial.motion(motion and protocol != "Switch")
+        trial.u.mem_write(trial.latch, b"\xff")
+        trial.motion(False)
+    check_update(stock, fot, image, True)
+    check_update(code, image, fot, True)
+    print("PASS mixed profiles, per-slot gyro on/off, transitions and original loader header decisions")
+    for choices in ({}, {**mixed, "D": ("bad", True)}, {**mixed, "X": ("Switch", False)}):
+        try:
+            cpu1.profiles(fot, choices, 4)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid mapping accepted")
+    # Default factory mapping plus private gyro on X, revision 5, followed by declined flash.
+    answers = ["", "", "y", "", "", "", "", "5", ""]
+    expected = dict(cpu1.FACTORY)
+    expected["X"] = ("X", True)
+    built = cpu1.profiles(fot, expected, 5)
+    with (patch.object(firmware, "find", return_value="/dev/mock"),
+          patch.object(firmware.os, "access", return_value=True),
+          patch.object(firmware.os, "open", return_value=42), patch.object(firmware.os, "close"),
+          patch.object(firmware, "scsi", return_value=fot[0x70:0x84]),
+          patch.object(firmware, "profiles", return_value=built),
+          patch.object(firmware, "write") as write):
+        cli(updater, answers)
+        write.assert_not_called()
+    with tempfile.TemporaryDirectory() as folder, patch.object(firmware, "find", side_effect=AssertionError("device access")):
+        target = Path(folder, "custom.fot")
+        cli(updater, answers[:-1], ["--output", str(target)])
+        assert target.read_bytes() == built
+    print("PASS custom CLI save, selection serialization and default-No flash confirmation")

@@ -12,3 +12,4 @@
 !/loader.py
 !/firmware.py
 !/test_firmware.py
+!/test_profiles.py

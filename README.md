@@ -52,16 +52,24 @@ On the stock NS09, holding Mode cycled X → A → D → Switch. Switch exposed 
 
 ## GuliKit firmware: `firmware.py`
 
-Shows the installed CPU1 version and writes GuliKit's own firmware from an updater download, for example to go back to stock or to install a newer GuliKit release. It needs Linux and Python 3 only.
+Shows the installed CPU1 version and lets you assign a protocol and gyro function to each physical slot. Reading or saving factory firmware needs Linux and Python 3. Custom mappings require the stock V1.19 updater, Clang with RV32IMC and LLD.
 
 ```sh
 sudo modprobe sg
 python3 firmware.py                    # upgrade mode: installed version, writes nothing
-python3 firmware.py GuliKit_V1.19.zip  # also check that updater's image and offer to write it
+python3 firmware.py GuliKit_V1.19.zip  # choose profiles, then confirm a write
+python3 firmware.py GuliKit_V1.19.zip --output selected.fot  # build only, no pad required
 python3 test_firmware.py UPDATER...    # offline: image found and checked, damaged copy refused
+python3 test_profiles.py V1.18.exe V1.19.exe  # offline profile and factory-image checks
 ```
 
-The updater can be GuliKit's `.exe` or the downloaded `.zip`, of any version. The image is found by its FOT tag and every checksum must hold. A later GuliKit release therefore works without changes here, as long as it keeps the container format. The image is written exactly as it is in the updater. The program refuses an updater for another product (different image ID). It writes only after `y`; the default is No, unlike GuliKit's updater. Without access to the pad's `/dev/sgN` it prints the `chown` command.
+For each slot, choose Switch Pro, Xbox 360, Android or DirectInput. Switch Pro includes native gyro and digital triggers. The other protocols offer a separate private USB gyro toggle. That read requires a compatible helper and is not automatically visible in game controller testers. Pairing storage stays with the physical slot. Bluetooth transports and hardware reconnections still require testing.
+
+The defaults are the factory mappings, Switch → Switch Pro with native gyro, X → Xbox 360, A → Android and D → DirectInput, with private gyro off. Press Enter at all seven questions to generate the **exact original firmware**, including its version, both headers, settings and every checksum. This path returns the original container without compiling or re-encoding. It also works for other readable vendor releases. No custom build number is applied.
+
+Changing a protocol or enabling private gyro produces a custom V1.19 image. Choose a new revision from 1–99 for each changed configuration. The builder checks the exact stock code hash, compiles the chosen routing and refreshes the numbered metadata. Existing fixed gyro and all-Switch builds stay available. Custom mappings have passed offline tests only.
+
+The updater can be GuliKit's `.exe` or downloaded `.zip`. The image is found by its FOT tag and every checksum must hold. The program refuses a different product ID and writes only after `y`, default No. The `--output` option saves a new file without accessing a device and refuses to overwrite an existing file. Custom build failures prevent writing. Without access to the pad's `/dev/sgN` it prints the `chown` command. Installed custom mappings cannot be read back through the loader.
 
 ## Reproduce
 

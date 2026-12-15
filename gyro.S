@@ -9,10 +9,19 @@
 
 .option norelax
 .text
+#ifdef CUSTOM
+.org 0x7474
+    /* This selector runs from the RAM copy. Enter the flash routine absolutely. */
+    lui t0, 0x10044
+    jr 0x40(t0)
+.org 0x7496
+selection_done:
+#else
 .org 0x747a
     beq a5, a4, stock_x        /* physical D (2) uses X's normal controller path */
 .org 0x7484
 stock_x:
+#endif
 
 .org 0xf904
 unsupported:
@@ -23,17 +32,76 @@ send_descriptor:
     j read_motion
 resume_string:
 
+#ifdef CUSTOM
+.org 0x15b04
+    li s2, FLAG_X
+.org 0x15b10
+    j radio_x
+resume_x:
+.org 0x15b48
+    j radio_switch
+resume_switch:
+.org 0x15b76
+    j radio_a
+resume_a:
+#endif
 .org 0x15b94
+#ifdef CUSTOM
+    j radio_d
+#else
     j d_radio
+#endif
 resume_d:
 
 .org ROUTINES
+#ifdef CUSTOM
+select_profile:
+    li t0, 6
+    beq a5, t0, slot_switch
+    li t0, 3
+    beq a5, t0, slot_x
+    li t0, 1
+    beq a5, t0, slot_a
+    li t0, 2
+    beq a5, t0, slot_d
+    lui t0, 0x54
+    jr 0x3e2(t0)              /* original unknown-selector path in RAM */
+.macro slot name, usb, radio
+\name:
+    li a3, \usb
+    li a4, \radio
+    j selected
+.endm
+    slot slot_switch, USB_SWITCH, BT_SWITCH
+    slot slot_x, USB_X, BT_X
+    slot slot_a, USB_A, BT_A
+    slot slot_d, USB_D, BT_D
+selected:
+    lui t0, 0x11
+    sb a3, 17(t0)
+    sb a4, 565(t0)
+    lui t0, 0x54
+    jr 0x296(t0)              /* resume the original RAM selector */
+.macro radio name, identity, flag, resume
+\name:
+    li t0, \identity
+    sb t0, 565(a4)
+    li t0, \flag
+    sb t0, -7(s1)
+    j \resume
+.endm
+    radio radio_switch, BT_SWITCH, FLAG_SWITCH, resume_switch
+    radio radio_x, BT_X, FLAG_X, resume_x
+    radio radio_a, BT_A, FLAG_A, resume_a
+    radio radio_d, BT_D, FLAG_D, resume_d
+#else
 d_radio:
     /* Select the same radio profile and name as X, retaining D's pairing slot. */
     li t1, 1
     sb t1, 565(a4)
     sb t1, -7(s1)
     j resume_d
+#endif
 
 read_motion:
     andi a5, a5, 255           /* displaced instruction */
@@ -55,6 +123,15 @@ read_motion:
     lui t2, 0x17
     lbu t2, LATCH(t2)          /* selector latched for configuration */
     bne t1, t2, reject
+#ifdef CUSTOM
+    li t3, MOTION_MASK
+    srl t3, t3, t1
+    andi t3, t3, 1
+    beqz t3, reject
+    lbu t1, 17(t0)
+    li t2, 89
+    beq t1, t2, reject
+#else
     li t3, 91                  /* X and D share the Xbox 360 identity */
     li t2, 3
     beq t1, t2, check_usb      /* X, Linux */
@@ -66,6 +143,7 @@ read_motion:
 check_usb:
     lbu t1, 17(t0)
     bne t1, t3, reject
+#endif
 
     /* Stage in the upper half of the 64-byte EP0 buffer. The stock
        handler copies at most 18 bytes to the start, honoring wLength. */

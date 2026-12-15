@@ -2,6 +2,7 @@
 import re
 import struct
 import zipfile
+import subprocess
 from binascii import crc_hqx
 from hashlib import sha256
 from pathlib import Path
@@ -16,6 +17,7 @@ OVERLAYS = {
     CODE119: ("gyro119.bin", 0x44040, "c2335ffc82b12456d8bc332391af3c90398179c3b44071ad7292dbf3c0cad7bb"),
 }
 BLOCK = 512
+FACTORY = {"Switch": ("Switch", True), "X": ("X", False), "A": ("A", False), "D": ("D", False)}
 
 
 def mask(data, seed):
@@ -135,14 +137,63 @@ def switch_pro(fot, revision):
     for at, size in ((0x7474, 14), (0x15b04, 2), (0x15b10, 4), (0x15b76, 4), (0x15b94, 4)):
         patched[at:at + size] = overlay[at:at + size]
 
+    return numbered(fot, patched, revision)
+
+
+def profiles(fot, choices, revision):
+    """Map each physical slot to a protocol and optional private motion read."""
+    if set(choices) != set(FACTORY):
+        raise ValueError("Select all four physical profiles")
+    for protocol, motion in choices.values():
+        if protocol not in FACTORY or type(motion) is not bool or protocol == "Switch" and not motion:
+            raise ValueError("Invalid protocol or motion choice. Switch includes native gyro")
+    check(fot)
+    if choices == FACTORY:
+        return fot
+    code, _ = check(fot)
+    if sha256(code).hexdigest() != CODE119:
+        raise ValueError("Custom profiles require stock CPU1 V1.19")
+    if type(revision) is not int or 11900 + revision not in REVISIONS:
+        raise ValueError("Revision must be 1 through 99")
+    identities = {"Switch": (89, 6), "X": (91, 1), "A": (90, 1), "D": (92, 2)}
+    selectors = {"Switch": 6, "X": 3, "A": 1, "D": 2}
+    definitions = ["-DV119", "-DCUSTOM"]
+    mask = 0
+    for slot, (protocol, motion) in choices.items():
+        usb, bt = identities[protocol]
+        definitions += [f"-DUSB_{slot.upper()}={usb}", f"-DBT_{slot.upper()}={bt}",
+                        f"-DFLAG_{slot.upper()}={int(protocol == 'X')}"]
+        if motion and protocol != "Switch":
+            mask |= 1 << selectors[slot]
+    definitions.append(f"-DMOTION_MASK={mask}")
+    result = subprocess.run(["clang", *definitions, "--target=riscv32", "-march=rv32imc",
+                             "-mabi=ilp32", "-nostdlib", "-fuse-ld=lld",
+                             "-Wl,--image-base=0,-Ttext=0,--no-relax,--oformat=binary",
+                             "-o", "/dev/stdout", str(Path(__file__).with_name("gyro.S"))],
+                            capture_output=True)
+    if result.returncode:
+        raise ValueError(f"Profile compiler failed: {result.stderr.decode(errors='replace')}")
+    overlay = result.stdout
+    if not 0x44040 < len(overlay) <= len(code) - BLOCK or any(code[0x44040:]):
+        raise ValueError("Custom routines exceed the verified padding")
+    patched = bytearray(code)
+    patched[0x7474:0x747c] = overlay[0x7474:0x747c]
+    patched[0x15b04:0x15b06] = overlay[0x15b04:0x15b06]
+    for at, end in [(n, n + 4) for n in (0xfa50, 0x15b10, 0x15b48, 0x15b76, 0x15b94)] + [(0x44040, len(overlay))]:
+        patched[at:end] = overlay[at:end]
+    return numbered(fot, patched, revision)
+
+
+def numbered(fot, code, revision):
     # F1 reads the installed settings copy. Its block CRC drives the no-update decision.
+    version = 11900 + revision
     out = bytearray(fot)
     for at in (0x80, 0x584e4):
         pack_into("<I", out, at, version)
     out[0x584ff] = -sum(out[0x584c0:0x584ff]) & 255
     pack_into("<H", out, 0x84, crc_hqx(out[0x58400:0x58600], 0xffff))
     pack_into("<H", out, 0x8a, crc_hqx(out[0x58400:], 0xffff))
-    return encode(out, patched)
+    return encode(out, code)
 
 
 def encode(fot, code):
