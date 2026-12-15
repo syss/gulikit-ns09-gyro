@@ -6,8 +6,8 @@
   python3 loader.py build UPDATER OUT --switch-pro N   all slots Switch Pro, V1.19.N (1–99)
   python3 loader.py write IMAGE --yes     flash a complete FOT image
 
-Upgrade mode: pad off, USB cable in, hold Set + A. The vendor commands need the SCSI
-generic node: `sudo modprobe sg`, then read/write access to the pad's /dev/sgN.
+Upgrade mode: controller off, USB cable in, hold Set + A. The vendor commands need the SCSI
+generic node: `sudo modprobe sg`, then read/write access to the controller's /dev/sgN.
 The loader is part of the CPU1 firmware it replaces: an image that does not boot also
 takes upgrade mode with it.
 """
@@ -80,7 +80,7 @@ def find():
         dev = node / "device"
         if ((dev / "vendor").read_text().strip(), (dev / "model").read_text().strip()) == ("Gamepad", "Updater"):
             return f"/dev/{node.name}"
-    sys.exit("No loader found: pad in upgrade mode (off, USB, Set + A) and `sudo modprobe sg`?")
+    sys.exit("No loader found: controller in upgrade mode (off, USB, Set + A) and `sudo modprobe sg`?")
 
 
 def version(reply):
@@ -106,15 +106,15 @@ def write(image, fd=None):
     if len(reply) != 20:
         raise ValueError("Incomplete installed firmware reply")
     if reply[:16] != image[0x70:0x80]:
-        sys.exit(f"Pad reports image ID {reply[:16].hex()}, not this container's {image[0x70:0x80].hex()}")
-    print(f"Pad: installed {version(reply)}, writing {version(image[0x70:0x84])} {sha256(image).hexdigest()}")
+        sys.exit(f"Controller reports image ID {reply[:16].hex()}, not this container's {image[0x70:0x80].hex()}")
+    print(f"Controller: installed {version(reply)}, writing {version(image[0x70:0x84])} {sha256(image).hexdigest()}")
     steps = list(commands(image))[1:]
     for n, (cdb, data) in enumerate(steps[:-1]):
         try:
             reply = scsi(fd, cdb, data)
         except OSError as e:
             if n == len(steps) - 2 and e.errno == errno.ENODEV:
-                # The loader restarts the pad inside the last block, before its SCSI status.
+                # The loader restarts the controller inside the last block, before its SCSI status.
                 return print("\nPad restarted after the last block, as it does with GuliKit's updater.")
             if cdb != F2:
                 raise
@@ -130,7 +130,7 @@ def write(image, fd=None):
     try:
         reply = scsi(fd, F2, tries=1)
         print(f"\nFinal status {reply.hex() or 'empty'}")
-    except OSError as e:  # the loader restarts the pad right after the last block
+    except OSError as e:  # the loader restarts the controller right after the last block
         print(f"\nPad left upgrade mode after the last block ({e}), as with GuliKit's updater.")
 
 

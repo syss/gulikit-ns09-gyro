@@ -62,7 +62,7 @@ def check_image(fot, code, resources, modified, folder):
                 sent[-1][1] = data
     sent = [c for c in sent if c[0][0] in (0xf0, 0xf1, 0xf2)]
     ours = [[cdb, data[:32] if data else None] for cdb, data in commands(fot)]
-    # The pad restarted after the last block, before GuliKit's updater asked for the final status.
+    # The controller restarted after the last block, before GuliKit's updater asked for the final status.
     assert len(sent) == 1 + 714 + 1
     assert [cdb for cdb, _ in sent] == [cdb for cdb, _ in ours[:-1]]
     print("PASS recorded loader command order: F1, first F0, F2, remaining 713 F0 blocks.")

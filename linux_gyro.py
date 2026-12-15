@@ -23,7 +23,7 @@ def response(kind, payload):
 
 
 def serve(sock, samples):
-    """Serve one motion-only pad over loopback. Fresh samples drive the packet clock."""
+    """Serve one motion-only gamepad over loopback. Fresh samples drive the packet clock."""
     clients = {}
     sock.setblocking(False)
     for count, (pitch, yaw, roll) in enumerate(samples, 1):
@@ -66,7 +66,7 @@ def serve(sock, samples):
 
 
 def calibrated(samples):
-    """Measure zero-rate bias with the pad still, ignoring repeated frames."""
+    """Measure zero-rate bias with the controller still, ignoring repeated frames."""
     rest = []
     previous = None
     changed = time.monotonic()

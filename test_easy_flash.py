@@ -87,7 +87,7 @@ def pinned(held=sg3, current=sg3):
 
 
 with (patch.object(firmware.Path, "exists", return_value=False),
-      patch.object(firmware, "find", side_effect=[SystemExit("No pad"), "/dev/sg3", "/dev/sg3", "/dev/sg3"]),
+      patch.object(firmware, "find", side_effect=[SystemExit("No controller"), "/dev/sg3", "/dev/sg3", "/dev/sg3"]),
       patch.object(firmware.os, "access", return_value=False),
       patch.object(firmware.os, "geteuid", return_value=1000),
       patch.object(firmware.os, "getuid", return_value=1000),
@@ -121,7 +121,7 @@ with (patch.object(firmware.Path, "exists", return_value=True),
         raise AssertionError("sudo failure ignored")
     node.close.assert_called_once_with(7)
 with (patch.object(firmware.Path, "exists", return_value=True),
-      patch.object(firmware, "find", side_effect=SystemExit("No pad")),
+      patch.object(firmware, "find", side_effect=SystemExit("No controller")),
       patch("builtins.input", return_value="q")):
     try:
         firmware.prepare_device()
@@ -134,7 +134,7 @@ print("PASS sudo requested only for missing module/access, password failure stop
 replaced = SimpleNamespace(**{**vars(sg3), "st_ino": 301})
 for name, finds, current in (("replaced node", ["/dev/sg3"] * 2, replaced),
                              ("vanished node", ["/dev/sg3"] * 2, FileNotFoundError("/dev/sg3")),
-                             ("loader gone on recheck", ["/dev/sg3", SystemExit("No pad")], sg3),
+                             ("loader gone on recheck", ["/dev/sg3", SystemExit("No controller")], sg3),
                              ("other loader on recheck", ["/dev/sg3", "/dev/sg4"], sg3)):
     with (patch.object(firmware.Path, "exists", return_value=True),
           patch.object(firmware, "find", side_effect=finds),

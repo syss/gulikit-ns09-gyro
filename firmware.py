@@ -3,9 +3,9 @@
   python3 firmware.py           choose an updater, select profiles and flash automatically
   python3 firmware.py UPDATER   select profiles from this .exe or .zip and flash automatically
   python3 firmware.py --info    show the installed version only
-  python3 firmware.py UPDATER --output IMAGE.fot   select and save without a connected pad
+  python3 firmware.py UPDATER --output IMAGE.fot   select and save without a connected controller
 
-Upgrade mode: pad off, USB cable in, hold Set + A. Sudo is requested when needed.
+Upgrade mode: controller off, USB cable in, hold Set + A. Sudo is requested when needed.
 Factory selections reproduce the original image exactly.
 """
 import argparse
@@ -229,14 +229,14 @@ def prepare_device():
             return path
         except LoaderChanged as error:
             print(error)
-            if input("Connect the pad in Set + A upgrade mode, then press Enter (q to cancel): ").strip().lower() == "q":
+            if input("Connect the controller in Set + A upgrade mode, then press Enter (q to cancel): ").strip().lower() == "q":
                 raise SystemExit("Cancelled.")
 
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("updater", nargs="?")
-    parser.add_argument("--output", help="Save a new FOT file without connecting to a pad")
+    parser.add_argument("--output", help="Save a new FOT file without connecting to a controller")
     parser.add_argument("--info", action="store_true", help="Show the installed version only")
     args = parser.parse_args(argv)
     if args.info and (args.updater or args.output):
@@ -267,7 +267,7 @@ def main(argv):
         installed = scsi(fd, F1)
         if len(installed) != 20:
             raise ValueError("Incomplete installed firmware reply")
-        print(f"Pad {path}: installed {version(installed)}")
+        print(f"Controller {path}: installed {version(installed)}")
         if image is None:
             print("Factory slots (installed custom mappings cannot be read back):")
             for slot, ids, name in SLOTS:
@@ -282,7 +282,7 @@ def main(argv):
         try:
             write(image, fd=fd)
         except (KeyboardInterrupt, OSError) as error:
-            raise SystemExit("Transfer interrupted and may be incomplete. Check upgrade-mode recovery before using the pad.") from error
+            raise SystemExit("Transfer interrupted and may be incomplete. Check upgrade-mode recovery before using the controller.") from error
     finally:
         os.close(fd)
     print("Transfer finished. Check the controller after it restarts.")
