@@ -1,12 +1,12 @@
 """Offline NS08/NS09 CPU1 reader and image builder. Never execute the Windows updater."""
+import re
+import struct
+import zipfile
 from binascii import crc_hqx
 from hashlib import sha256
 from pathlib import Path
 from struct import pack_into, unpack_from
 
-# GuliKit updater EXEs whose container this reads.
-UPDATERS = {"4c4e21fe3e41b49d8acfb83e0344741928328c0a1bc876e5db6665b52b8723c8": "V1.18",
-            "18e3875f5ce99c05ac665bfd6696e888bb43bd9119b5499a0699b7c257fd618e": "V1.19"}
 CODE119 = "5674e2180b6dcf5b5161e77f8ab3e7e9e50d93e136fbe9ead4e4466602e48b91"
 REVISIONS = range(11901, 12000)  # 1.19.1 through 1.19.99
 # Stock XCOD SHA-256 -> overlay, routine offset, verified overlay SHA-256.
@@ -65,21 +65,31 @@ def check(fot):
     if (fot[0x584c4:0x584d4] != fot[0x70:0x80] or fot[0x584e4:0x584e8] != fot[0x80:0x84]
             or sum(fot[0x584c0:0x58500]) & 255):
         raise ValueError("inconsistent installed ID, version or settings checksum")
-    version, = unpack_from("<I", fot, 0x80)
-    base = 119 if version in REVISIONS else version
-    if header != 0x600 or length != {118: 0x44200, 119: 0x44400}.get(base):
-        raise ValueError("unexpected CPU1 version or XCOD layout")
+    # Sizes come from the section headers, so a later GuliKit version with longer code still reads.
+    if header != 0x600 or not length or length % BLOCK:
+        raise ValueError("unexpected XCOD layout")
     xres = 0x200 + header + length  # V1.18 0x44a00, V1.19 0x44c00
-    return section(fot, 0x200, b"XCOD", length), section(fot, xres, b"XRES", 0x13200)
+    return section(fot, 0x200, b"XCOD", length), section(fot, xres, b"XRES", unpack_from("<I", fot, xres + 8)[0])
 
 
 def container(path):
-    pe = Path(path).read_bytes()
-    if sha256(pe).hexdigest() not in UPDATERS:
-        raise ValueError("not a known GuliKit V1.18/V1.19 updater")
-    base = 0x1712f0
-    size, = unpack_from("<I", pe, base - 12)
-    return pe[base:base + size]
+    """The CPU1 container in a GuliKit updater EXE, or in its download zip: the first one whose CRCs all hold.
+
+    Found by its FOT tag, not by file hash or offset, so a newer GuliKit updater works too.
+    """
+    blobs = [Path(path).read_bytes()]
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as z:
+            blobs = [z.read(member) for member in z.infolist()]
+    for blob in blobs:
+        for m in re.finditer(b"FOT\0", blob):
+            try:
+                fot = blob[m.start():m.start() + unpack_from("<I", blob, m.start() + 4)[0] + 8]
+                check(fot)
+                return fot
+            except (ValueError, struct.error):
+                continue
+    raise ValueError(f"{path}: no NS09 CPU1 container with valid checksums found")
 
 
 def recover(path):

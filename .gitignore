@@ -10,3 +10,5 @@
 !/verify.py
 !/LICENSE
 !/loader.py
+!/firmware.py
+!/test_firmware.py

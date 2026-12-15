@@ -50,9 +50,22 @@ On the stock NS09, holding Mode cycled X → A → D → Switch. Switch exposed 
 
 [OpenAI's gpt-6.3-astra](https://openai.com/) (in Codex, xhigh reasoning) decoded the CPU1 updater, found the mode selector and wrote the first emulated gyro read, on 14 December 2026. Claude (Anthropic) finished the D-mode change, the tests and this release.
 
+## GuliKit firmware: `firmware.py`
+
+Shows the installed CPU1 version and writes GuliKit's own firmware from an updater download, for example to go back to stock or to install a newer GuliKit release. It needs Linux and Python 3 only.
+
+```sh
+sudo modprobe sg
+python3 firmware.py                    # upgrade mode: installed version, writes nothing
+python3 firmware.py GuliKit_V1.19.zip  # also check that updater's image and offer to write it
+python3 test_firmware.py UPDATER...    # offline: image found and checked, damaged copy refused
+```
+
+The updater can be GuliKit's `.exe` or the downloaded `.zip`, of any version. The image is found by its FOT tag and every checksum must hold. A later GuliKit release therefore works without changes here, as long as it keeps the container format. The image is written exactly as it is in the updater. The program refuses an updater for another product (different image ID). It writes only after `y`; the default is No, unlike GuliKit's updater. Without access to the pad's `/dev/sgN` it prints the `chown` command.
+
 ## Reproduce
 
-Extract the EXE from the [V1.18 CPU archive](https://gulikit.ru/download.html) or [GuliKit's V1.19 updater](https://www.gulikit.com/newsinfo/593338.html) (image CAPTCHA). The tools read it as data and require the exact SHA-256 in `cpu1.py`. The separate V5.1 main-controller update uses another format. Its NS09 binary was opaque in our analysis and remains untouched.
+Extract the EXE from the [V1.18 CPU archive](https://gulikit.ru/download.html) or [GuliKit's V1.19 updater](https://www.gulikit.com/newsinfo/593338.html) (image CAPTCHA). The tools read it as data and find the container by its FOT tag and checksums. The gyro and Switch Pro builds also require the exact stock code SHA-256 in `cpu1.py`. The separate V5.1 main-controller update uses another format. Its NS09 binary was opaque in our analysis and remains untouched.
 
 On Linux use Clang with RV32IMC and LLD, a C compiler, Make, Python 3.10+ and Unicorn 2.1.4. USB captures of a stock pad (`modes.jsonl`, `X.txt`, `A.txt`, `D.txt`) are optional and not included. Without them the check compares the USB IDs only. Run
 
