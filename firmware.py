@@ -5,7 +5,7 @@
   python3 firmware.py --info    show the installed version only
   python3 firmware.py --output IMAGE.fot   choose and save, no controller needed
 
-Keys: Up/Down row, Left/Right change, g gyro, r factory, Enter flash, q quit.
+Keys: Up/Down row, Left/Right change, g gyro, r factory, u undo factory, Enter flash, q quit.
 Factory choices reproduce the original image exactly. Sudo is requested when needed.
 """
 import argparse
@@ -289,8 +289,8 @@ def draw(screen, found, fw, row, choices, output, log, running):
     """Firmware and mode rows, the expected result, keys, then the log. False if too small."""
     screen.erase()
     height, width = screen.getmaxyx()
-    if height < 20 or width < 64:
-        screen.addnstr(0, 0, "Enlarge the terminal to at least 64 x 20", max(width - 1, 0))
+    if height < 20 or width < 80:
+        screen.addnstr(0, 0, "Enlarge the terminal to at least 80 x 20", max(width - 1, 0))
         screen.refresh()
         return False
 
@@ -318,7 +318,7 @@ def draw(screen, found, fw, row, choices, output, log, running):
         result = f"custom {base // 100}.{base % 100}.N, N = installed custom build + 1, else 1"
     put(8, 0, "Result")
     put(8, 12, result)
-    keys = "Up/Down row  Left/Right change  g gyro  r factory  " + ("Enter save" if output else "Enter flash") + "  q quit"
+    keys = "Up/Down row  Left/Right change  g gyro  r factory  u undo  " + ("Enter save" if output else "Enter flash") + "  q quit"
     put(9, 0, "q cancels while waiting for the controller" if running else keys, curses.A_DIM)
     screen.hline(10, 0, curses.ACS_HLINE, width - 1)
     for y, line in enumerate(log.lines[-(height - 11):], 11):
@@ -335,7 +335,7 @@ def app(screen, found, output):
     except curses.error:
         pass
     screen.keypad(True)
-    fw, row, choices, log = len(found) - 1, 0, dict(FACTORY), Log()
+    fw, row, choices, log, undo = len(found) - 1, 0, dict(FACTORY), Log(), None
     while True:
         fits = draw(screen, found, fw, row, choices, output, log, False)
         key = read_key(screen)
@@ -358,8 +358,10 @@ def app(screen, found, output):
         elif key in (ord("g"), ord("G")) and row:
             slot = PROTOCOLS[row - 1]
             choices[slot] = (choices[slot][0], not choices[slot][1])
-        elif key in (ord("r"), ord("R")):
-            choices = dict(FACTORY)
+        elif key in (ord("r"), ord("R")) and choices != FACTORY:
+            undo, choices = choices, dict(FACTORY)
+        elif key in (ord("u"), ord("U")) and undo:
+            choices, undo = undo, None
         elif key in (10, 13, curses.KEY_ENTER):
             break
     log.redraw = lambda: draw(screen, found, fw, row, choices, output, log, True)

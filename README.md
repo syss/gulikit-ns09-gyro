@@ -81,6 +81,7 @@ Loader error 7 means this upgrade-mode session was already used. Double-click Mo
 | Left / Right | Firmware row: other updater. Mode row: Switch Pro (gyro on), Xbox 360, Android, DirectInput (gyro off) |
 | g | Gyro on or off for the selected mode |
 | r | Back to factory choices |
+| u | Undo the last r |
 | Enter | Flash, or save with `--output` |
 | q / Escape | Quit without writing. While waiting for the controller: cancel |
 
@@ -96,7 +97,7 @@ python3 test_terminal.py               # the real screen in a pseudoterminal, co
 python3 test_flash_guard.py V1.19.exe  # unsafe inputs and unexpected changes never reach the writer (make overlays first)
 ```
 
-The screen needs at least 64 × 20 characters. Each mode row shows its type, gyro on or off, `factory` or `changed`, and a short gyro note. The Result row shows what Enter builds. Pairing storage stays with the physical mode. Bluetooth transports and hardware reconnections still require testing.
+The screen needs at least 80 × 20 characters. Each mode row shows its type, gyro on or off, `factory` or `changed`, and a short gyro note. The Result row shows what Enter builds. Pairing storage stays with the physical mode. Bluetooth transports and hardware reconnections still require testing.
 
 Switch Pro uses digital triggers. With gyro on it sends the stock native motion data. With gyro off the firmware writes zeros to all three gyro samples in each native report `0x30` and keeps acceleration, controls and the motion descriptor. The gyro capability declaration is not removed, so a host may still list gyro support. Xbox 360, Android and DirectInput have no native gyro. For these, gyro on enables the private USB read described under [Independent read](#independent-read). That read needs a compatible helper and is not visible in game controller testers.
 

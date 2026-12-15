@@ -98,16 +98,19 @@ print("PASS Left/Right change firmware and types, g toggles gyro, rows show chan
 
 status, out = run([(b"Enter flash", DOWN + b"g" + DOWN + RIGHT + b"r\r"), done])
 assert status == 0 and result(119, FACTORY) in out
+status, out = run([(b"Enter flash", DOWN + b"g" + b"r" + b"r" + b"u" + b"u\r"), done])
+assert status == 0 and result(119, {**FACTORY, "Switch": ("Switch", False)}) in out, out[-400:]
+assert b"u undo" in out
 status, out = run([(b"Enter flash", UP + RIGHT + b"\r"), done])
 assert status == 0 and result(119, {**FACTORY, "D": ("Switch", True)}) in out
 status, out = run([(b"Enter flash", DOWN + RIGHT + b"\r"), done])
 assert status == 0 and result(119, {**FACTORY, "Switch": ("X", False)}) in out
-print("PASS r restores factory, Up and Right wrap around, Switch Pro turns gyro on, other types off")
+print("PASS r restores factory, u undoes it, Up and Right wrap around, Switch Pro turns gyro on, other types off")
 
 for keys in (b"q", b"\x1b"):
     status, out = run([(b"Enter flash", keys)])
     assert status != 0 and b"RESULT" not in out
-status, out = run([(b"Enlarge", b"\rq")], rows=15, cols=50)
+status, out = run([(b"Enlarge", b"\rq")], rows=24, cols=79)
 assert status != 0 and b"RESULT" not in out
 print("PASS q and Escape quit, a too small terminal ignores Enter")
 
