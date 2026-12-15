@@ -90,6 +90,13 @@ for updater in sys.argv[1:]:
             assert report == expected
             trial.motion(False)
     print("PASS Switch gyro off in every slot clears all gyro samples, preserves acceleration and controls")
+    with patch.object(cpu1.subprocess, "run", side_effect=FileNotFoundError("clang")):
+        try:
+            cpu1.profiles(fot, mixed, 4)
+        except ValueError as error:
+            assert "apt install clang lld" in str(error)
+        else:
+            raise AssertionError("missing compiler not reported")
     for choices in ({}, {**mixed, "D": ("bad", True)}, {**mixed, "X": ("Switch", "off")}):
         try:
             cpu1.profiles(fot, choices, 4)

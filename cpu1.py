@@ -187,11 +187,15 @@ def profiles(fot, choices, revision):
     assembly = source.read_bytes()
     if sha256(assembly).hexdigest() != PROFILE_SOURCE:
         raise ValueError("Unverified profile assembly source")
-    result = subprocess.run(["clang", *definitions, "--target=riscv32", "-march=rv32imc",
-                             "-mabi=ilp32", "-nostdlib", "-fuse-ld=lld",
-                             "-Wl,--image-base=0,-Ttext=0,--no-relax,--oformat=binary",
-                             "-o", "/dev/stdout", "-x", "assembler-with-cpp", "-"],
-                            input=assembly, capture_output=True)
+    try:
+        result = subprocess.run(["clang", *definitions, "--target=riscv32", "-march=rv32imc",
+                                 "-mabi=ilp32", "-nostdlib", "-fuse-ld=lld",
+                                 "-Wl,--image-base=0,-Ttext=0,--no-relax,--oformat=binary",
+                                 "-o", "/dev/stdout", "-x", "assembler-with-cpp", "-"],
+                                input=assembly, capture_output=True)
+    except FileNotFoundError:
+        raise ValueError("Custom builds need Clang and LLD: sudo apt install clang lld. "
+                         "Factory firmware works without them") from None
     if result.returncode:
         raise ValueError(f"Profile compiler failed: {result.stderr.decode(errors='replace')}")
     overlay = result.stdout
