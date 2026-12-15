@@ -80,8 +80,7 @@ Loader error 7 means this upgrade-mode session was already used. Double-click Mo
 | Up / Down | Move between the Firmware row and the mode rows |
 | Left / Right | Firmware row: other updater. Mode row: Switch Pro (gyro on), Xbox 360, Android, DirectInput (gyro off) |
 | g | Gyro on or off for the selected mode |
-| r | Back to factory choices |
-| u | Undo the last r |
+| r | Back to factory choices; press again to get the choices from before |
 | Enter | Flash, or save with `--output` |
 | q / Escape | Quit without writing. While waiting for the controller: cancel |
 
