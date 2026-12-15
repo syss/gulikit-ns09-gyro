@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import firmware
 import loader
-from cpu1 import FACTORY, container
+from cpu1 import FACTORY, NAME, container
 
 stock = container(sys.argv[1])
 
@@ -58,7 +58,7 @@ for current, expected in ((119, 1), (118, 1), (11805, 1), (11901, 2), (11998, 99
     choices["X"] = ("X", True)
     with patch.object(firmware, "profiles", return_value=stock) as build:
         firmware.select_profiles(stock, installed, choices)
-        build.assert_called_once_with(stock, choices, expected)
+        build.assert_called_once_with(stock, choices, expected, NAME)
 with patch.object(firmware, "profiles") as build:
     try:
         firmware.select_profiles(stock, stock[0x70:0x80] + (11999).to_bytes(4, "little"), choices)

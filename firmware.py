@@ -6,6 +6,8 @@
   python3 firmware.py --output IMAGE.fot   choose and save, no controller needed
 
 Keys: Up/Down row, Left/Right change, g gyro, r factory (again: back), Enter flash, q quit.
+On the Name row type the Switch Pro name (the first letter replaces a suggestion); Left/Right offers
+suggestions, Escape quits.
 Factory choices reproduce the original image exactly. Sudo is requested when needed.
 """
 import argparse
@@ -21,7 +23,7 @@ import zlib
 from hashlib import sha256
 from pathlib import Path
 
-from cpu1 import BLOCK, FACTORY, PROFILE_BASES, check, container, numbered, profiles, series
+from cpu1 import BLOCK, FACTORY, NAME, PROFILE_BASES, check, container, name_spots, numbered, profiles, series, valid_name
 from loader import F1, find, scsi, version, write
 
 # The four slots of GuliKit's firmware, for reference.
@@ -37,6 +39,8 @@ UPDATER_FILES = {
 }
 PROTOCOLS = list(FACTORY)
 NAMES = {"Switch": "Switch Pro", "X": "Xbox 360", "A": "Android", "D": "DirectInput"}
+SUGGESTIONS = [NAME, "KingKong 2 Pro"]  # Switch Pro names offered by Left/Right on the Name row
+NAME_ROW = 5
 UPDATERS = Path(__file__).with_name("updaters")  # GuliKit downloads, kept out of git
 STEPS = ("Put the controller into upgrade mode:",
          "  1. Turn the controller off.",
@@ -98,10 +102,11 @@ def validate_image(source, image):
     ranges = [(0x7474, 0x747c), (0xfa50, 0xfa54), (0x15b04, 0x15b06),
               (0x15b10, 0x15b14), (0x15b48, 0x15b4c), (0x15b76, 0x15b7a),
               (0x15b94, 0x15b98), (0x16bdc, 0x16be2), (routines, len(code) - BLOCK)]
+    ranges += [(at, at + size) for at, size in name_spots(original)]
     for start, end in ranges:
         expected[start:end] = code[start:end]
     if bytes(expected) != code:
-        raise ValueError("Generated firmware changes code outside the profile hooks")
+        raise ValueError("Generated firmware changes code outside the profile hooks and the name")
     settings = bytearray(source[0x58400:])
     settings[0xe4:0xe8] = image[0x584e4:0x584e8]
     settings[0xff] = image[0x584ff]
@@ -112,16 +117,16 @@ def validate_image(source, image):
         raise ValueError("Generated firmware contains unexpected container changes")
 
 
-def select_profiles(image, installed, choices):
+def select_profiles(image, installed, choices, name=NAME):
     """The image for these choices. Custom builds take the revision after the installed one."""
-    if choices == FACTORY:
+    if choices == FACTORY and name == NAME:
         return profiles(image, choices, None)
     base = int.from_bytes(image[0x80:0x84], "little")
     current = int.from_bytes(installed[16:18], "little") if installed else 0
     revision = current - base * 100 + 1 if current in series(base) else 1
     if revision > 99:
         raise ValueError("Custom revision 99 is installed. No further revision is available in this series")
-    return profiles(image, choices, revision)
+    return profiles(image, choices, revision, name)
 
 
 def privileged(command):
@@ -197,11 +202,11 @@ def prepare_device(wait=None):
             wait(str(error))
 
 
-def flash(source, choices, output=None, wait=None):
+def flash(source, choices, output=None, wait=None, name=NAME):
     """Build and check the choices, then save them or flash them. Progress goes to stdout."""
-    image = select_profiles(source, None, choices)
-    validate_image(source, image)  # compiler and guard errors show before the controller is needed
-    print("Build checked: " + ("factory, original bytes" if choices == FACTORY else "custom profiles"))
+    image = select_profiles(source, None, choices, name)
+    validate_image(source, image)  # build and guard errors show before the controller is needed
+    print("Build checked: " + ("factory, original bytes" if image == source else "custom profiles"))
     if output:
         with open(output, "xb") as file:
             file.write(image)
@@ -216,7 +221,7 @@ def flash(source, choices, output=None, wait=None):
         print(f"Controller {path}: installed {version(installed)}")
         if installed[:16] != source[0x70:0x80]:
             raise ValueError("The updater's image ID differs from the controller's")
-        image = select_profiles(source, installed, choices)
+        image = select_profiles(source, installed, choices, name)
         validate_image(source, image)
         print(f"Flashing {version(image[0x70:0x84])}, sha256 {sha256(image).hexdigest()}")
         try:
@@ -285,8 +290,8 @@ def read_key(screen):
     return key
 
 
-def draw(screen, found, fw, row, choices, output, log, running):
-    """Firmware and mode rows, the expected result, keys, then the log. False if too small."""
+def draw(screen, found, fw, row, choices, name, output, log, running):
+    """Firmware, mode and name rows, the expected result, keys, then the log. False if too small."""
     screen.erase()
     height, width = screen.getmaxyx()
     if height < 20 or width < 80:
@@ -304,24 +309,34 @@ def draw(screen, found, fw, row, choices, output, log, running):
     for slot, (protocol, gyro) in choices.items():
         state = "factory" if (protocol, gyro) == FACTORY[slot] else "changed"
         rows.append((f"{slot} mode", NAMES[protocol], f"gyro {'on ' if gyro else 'off'}  {describe(protocol, gyro)}", state))
+    if not valid_name(name):
+        note = "1-14 characters, no space at either end"
+    else:
+        note = "a Switch may expect Pro Controller" if name != NAME else "Switch Pro USB and Bluetooth name"
+    editing = row == NAME_ROW and not running
+    rows.append(("Name", name + ("_" if editing else ""), note, "factory" if name == NAME else "changed"))
     for index, (label, value, extra, state) in enumerate(rows):
         selected = index == row and not running
         put(2 + index, 0, label)
-        put(2 + index, 12, f"{'<' if selected else ' '} {value:<12} {'>' if selected else ' '}",
+        put(2 + index, 12, f"{'<' if selected else ' '} {value:<15} {'>' if selected else ' '}",
             curses.A_REVERSE if selected else curses.A_NORMAL)
-        put(2 + index, 30, f"{state:<8} {extra}" if index else extra)
-    if choices == FACTORY:
+        put(2 + index, 33, f"{state:<8} {extra}" if index else extra)
+    if choices == FACTORY and name == NAME:
         result = f"factory {version(image[0x70:0x84])}, original bytes"
     elif output:
         result = f"custom {base // 100}.{base % 100}.1"
     else:
         result = f"custom {base // 100}.{base % 100}.N, N = installed custom build + 1, else 1"
-    put(8, 0, "Result")
-    put(8, 12, result)
-    keys = "Up/Down row  Left/Right change  g gyro  r factory/back  " + ("Enter save" if output else "Enter flash") + "  q quit"
-    put(9, 0, "q cancels while waiting for the controller" if running else keys, curses.A_DIM)
-    screen.hline(10, 0, curses.ACS_HLINE, width - 1)
-    for y, line in enumerate(log.lines[-(height - 11):], 11):
+    put(9, 0, "Result")
+    put(9, 12, result)
+    enter = "Enter save" if output else "Enter flash"
+    if editing:
+        keys = f"type the name  Backspace delete  Left/Right suggestion  {enter}  Esc quit"
+    else:
+        keys = f"Up/Down row  Left/Right change  g gyro  r factory/back  {enter}  q quit"
+    put(10, 0, "q cancels while waiting for the controller" if running else keys, curses.A_DIM)
+    screen.hline(11, 0, curses.ACS_HLINE, width - 1)
+    for y, line in enumerate(log.lines[-(height - 12):], 12):
         put(y, 0, line)
     screen.refresh()
     return True
@@ -335,18 +350,25 @@ def app(screen, found, output):
     except curses.error:
         pass
     screen.keypad(True)
-    fw, row, choices, log, before = len(found) - 1, 0, dict(FACTORY), Log(), {}
+    fw, row, choices, name, log, before = len(found) - 1, 0, dict(FACTORY), NAME, Log(), None
     while True:
-        fits = draw(screen, found, fw, row, choices, output, log, False)
+        fits = draw(screen, found, fw, row, choices, name, output, log, False)
         key = read_key(screen)
-        if key in (ord("q"), 27):
+        if key == 27 or (key == ord("q") and row != NAME_ROW):
             raise KeyboardInterrupt
         if not fits or key == curses.KEY_RESIZE:
             continue
-        if key == curses.KEY_UP:
-            row = (row - 1) % 5
+        if row == NAME_ROW and 32 <= key <= 126:
+            name = chr(key) if name in SUGGESTIONS else (name + chr(key))[:14]  # typing replaces a suggestion
+        elif row == NAME_ROW and key in (curses.KEY_BACKSPACE, 127, 8):
+            name = name[:-1]
+        elif row == NAME_ROW and key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+            step = 1 if key == curses.KEY_RIGHT else -1
+            name = SUGGESTIONS[(SUGGESTIONS.index(name) + step) % len(SUGGESTIONS)] if name in SUGGESTIONS else NAME
+        elif key == curses.KEY_UP:
+            row = (row - 1) % 6
         elif key == curses.KEY_DOWN:
-            row = (row + 1) % 5
+            row = (row + 1) % 6
         elif key in (curses.KEY_LEFT, curses.KEY_RIGHT):
             step = 1 if key == curses.KEY_RIGHT else -1
             if row == 0:
@@ -359,10 +381,13 @@ def app(screen, found, output):
             slot = PROTOCOLS[row - 1]
             choices[slot] = (choices[slot][0], not choices[slot][1])
         elif key in (ord("r"), ord("R")):  # factory, again: the choices before
-            before, choices = (choices, dict(FACTORY)) if choices != FACTORY else ({}, before or choices)
-        elif key in (10, 13, curses.KEY_ENTER):
+            if (choices, name) != (FACTORY, NAME):
+                before, choices, name = (choices, name), dict(FACTORY), NAME
+            elif before:
+                (choices, name), before = before, None
+        elif key in (10, 13, curses.KEY_ENTER) and valid_name(name):
             break
-    log.redraw = lambda: draw(screen, found, fw, row, choices, output, log, True)
+    log.redraw = lambda: draw(screen, found, fw, row, choices, name, output, log, True)
     waited = []
 
     def wait(reason):
@@ -395,7 +420,7 @@ def app(screen, found, output):
     SUSPEND, failure = terminal_for_sudo, None
     with contextlib.redirect_stdout(log):
         try:
-            outcome = flash(found[fw][1], choices, output, wait)
+            outcome = flash(found[fw][1], choices, output, wait, name)
         except subprocess.CalledProcessError:
             failure = SystemExit("System access command failed. Flashing did not start.")
         except KeyboardInterrupt:

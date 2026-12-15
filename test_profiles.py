@@ -122,6 +122,45 @@ for updater in sys.argv[1:]:
             expected[at:at + size] = overlay[at:at + size]
         assert cpu1.profile_code(stock, base, values) == expected, choices
     print("PASS profiles.json is current; filled template equals Clang for", len(covering), "choice sets", series)
+    # Switch Pro name: USB product string and Bluetooth name change, nothing else does.
+    spots = cpu1.name_spots(stock)
+    all_switch = {slot: ("Switch", True) for slot in cpu1.FACTORY}
+    for name in ("KingKong 2 Pro", "K", "a~Z 9"):
+        for choices in (cpu1.FACTORY, all_switch):
+            image = cpu1.profiles(fot, choices, 2, name)
+            firmware.validate_image(fot, image)
+            code, res = cpu1.check(image)
+            plain = stock if choices == cpu1.FACTORY else cpu1.check(cpu1.profiles(fot, choices, 2))[0]
+            assert res == resources and all(any(at <= i < at + size for at, size in spots)
+                                            for i in range(len(code)) if code[i] != plain[i])
+            for slot in cpu1.FACTORY:
+                trial = Machine(code)
+                trial.select(slot, choices[slot][0])
+                (bt, radio_name), _ = trial.radio()
+                product = trial.descriptor(3, 2)
+                if choices[slot][0] == "Switch":
+                    assert (bt, radio_name) == (6, name), radio_name
+                    assert product == bytes([2 + 2 * len(name), 3]) + name.encode("utf-16-le"), product
+                else:
+                    reference = Machine(stock)
+                    reference.select(slot)
+                    assert (bt, radio_name) == reference.radio()[0] and product == reference.descriptor(3, 2)
+    for bad in ("", " KK", "KK ", "x" * 15, "Pro Contr\u00f4ller", "tab\t", 5):
+        try:
+            cpu1.profiles(fot, cpu1.FACTORY, 2, bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"name {bad!r} accepted")
+    code = bytearray(cpu1.check(cpu1.profiles(fot, cpu1.FACTORY, 2, "KK"))[0])
+    code[spots[1][0] + 15] = ord("X")  # the name slot's closing NUL stays outside the allowed bytes
+    try:
+        firmware.validate_image(fot, cpu1.numbered(fot, code, 2))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("change next to the name accepted")
+    print("PASS Switch Pro name in USB and Bluetooth for every slot, other types and code unchanged, bad names refused", series)
     for choices in ({}, {**mixed, "D": ("bad", True)}, {**mixed, "X": ("Switch", "off")}):
         try:
             cpu1.profiles(fot, choices, 4)
@@ -151,7 +190,7 @@ for updater in sys.argv[1:]:
         installed = fot[0x70:0x80] + current.to_bytes(4, "little")
         with (patch.object(firmware, "profiles", return_value=fot) as build, contextlib.redirect_stdout(io.StringIO())):
             firmware.select_profiles(fot, installed, expected)
-            build.assert_called_once_with(fot, expected, revision)
+            build.assert_called_once_with(fot, expected, revision, cpu1.NAME)
     print("PASS next revision follows the installed", series, "build, other series start at 1")
 with tempfile.TemporaryDirectory() as folder:
     for updater in sys.argv[1:]:

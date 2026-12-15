@@ -78,19 +78,20 @@ Git ignores `updaters/`. Any file name works. Only verified updaters show up.
 
 ### Screen
 
-Choosing: the X mode row is selected and set to Switch Pro, so gyro switched on.
+Choosing: every mode set to Switch Pro (gyro switches on with it), the Name row selected and renamed.
 
 ```text
 GuliKit NS09 firmware
 
-Firmware      1.19            GuliKit_KingKong2_NS08_NS09_V1.19.zip
-Switch mode   Switch Pro      factory  gyro on   native gyro
-X mode      < Switch Pro   >  changed  gyro on   native gyro
-A mode        Android         factory  gyro off
-D mode        DirectInput     factory  gyro off
+Firmware      1.19               GuliKit_KingKong2_NS08_NS09_V1.19.zip
+Switch mode   Switch Pro         factory  gyro on   native gyro
+X mode        Switch Pro         changed  gyro on   native gyro
+A mode        Switch Pro         changed  gyro on   native gyro
+D mode        Switch Pro         changed  gyro on   native gyro
+Name        < KingKong 2 Pro_ >  changed  a Switch may expect Pro Controller
 
 Result      custom 1.19.N, N = installed custom build + 1, else 1
-Up/Down row  Left/Right change  g gyro  r factory/back  Enter flash  q quit
+type the name  Backspace delete  Left/Right suggestion  Enter flash  Esc quit
 ───────────────────────────────────────────────────────────────────────────────
 ```
 
@@ -99,11 +100,12 @@ After Enter: the build is checked and the log below the line shows the upgrade-m
 ```text
 GuliKit NS09 firmware
 
-Firmware      1.19            GuliKit_KingKong2_NS08_NS09_V1.19.zip
-Switch mode   Switch Pro      factory  gyro on   native gyro
-X mode        Switch Pro      changed  gyro on   native gyro
-A mode        Android         factory  gyro off
-D mode        DirectInput     factory  gyro off
+Firmware      1.19               GuliKit_KingKong2_NS08_NS09_V1.19.zip
+Switch mode   Switch Pro         factory  gyro on   native gyro
+X mode        Switch Pro         changed  gyro on   native gyro
+A mode        Switch Pro         changed  gyro on   native gyro
+D mode        Switch Pro         changed  gyro on   native gyro
+Name          KingKong 2 Pro     changed  a Switch may expect Pro Controller
 
 Result      custom 1.19.N, N = installed custom build + 1, else 1
 q cancels while waiting for the controller
@@ -120,7 +122,7 @@ Waiting for the controller...
 ### Flash
 
 1. Run `python3 firmware.py`. It opens one screen with a Firmware row and the four mode rows.
-2. Choose the firmware and each mode's type and gyro (keys below). No controller is needed yet.
+2. Choose the firmware, each mode's type and gyro, and the name (keys below). No controller is needed yet.
 3. Press Enter. The build is checked, then the screen waits for the controller.
 4. Put the controller into upgrade mode:
    1. Turn the controller off.
@@ -133,12 +135,13 @@ Loader error 7 means this upgrade-mode session was already used. Double-click Mo
 
 | Key | Action |
 |---|---|
-| Up / Down | Move between the Firmware row and the mode rows |
+| Up / Down | Move between the Firmware row, the mode rows and the Name row |
 | Left / Right | Firmware row: other updater. Mode row: Switch Pro (gyro on), Xbox 360, Android, DirectInput (gyro off) |
 | g | Gyro on or off for the selected mode |
-| r | Back to factory choices; press again to get the choices from before |
+| r | Back to factory choices and name; press again to get the ones from before |
+| Name row | Type the Switch Pro name: the first letter replaces a suggestion, Backspace deletes, Left/Right offers `Pro Controller` and `KingKong 2 Pro`. Letters type here, so quit with Escape |
 | Enter | Flash, or save with `--output` |
-| q / Escape | Quit without writing. While waiting for the controller: cancel |
+| q / Escape | Quit without writing (on the Name row only Escape). While waiting for the controller: cancel |
 
 ```sh
 python3 firmware.py                    # one screen: firmware, modes, flash
@@ -152,13 +155,17 @@ python3 test_terminal.py               # the real screen in a pseudoterminal, co
 python3 test_flash_guard.py V1.19.exe  # unsafe inputs and unexpected changes never reach the writer (make overlays first)
 ```
 
-The screen needs at least 80 × 20 characters. Each mode row shows its type, gyro on or off, `factory` or `changed`, and a short gyro note. The Result row shows what Enter builds. Pairing storage stays with the physical mode. Bluetooth transports and hardware reconnections still require testing.
+The screen needs at least 80 × 20 characters. Each mode row shows its type, gyro on or off, `factory` or `changed`, and a short gyro note. The Result row shows what Enter builds.
+
+The Name row renames the Switch Pro type, 1 to 14 printable ASCII characters. It changes two spots: the USB product string (manufacturer stays `Nintendo Co., Ltd.`) and the Bluetooth name. A host shows it in its USB and Bluetooth device lists. Drivers that know the controller by its USB ID, such as Linux's `hid-nintendo`, SDL and Steam, keep their own name for it. A Nintendo Switch console may expect `Pro Controller`, especially over Bluetooth; this is untested. The flash guard allows changes in exactly these two spots. A name change alone also builds a custom version. Other types keep their names.
+
+Pairing storage stays with the physical mode. Bluetooth transports and hardware reconnections still require testing.
 
 Switch Pro uses digital triggers. With gyro on it sends the stock native motion data. With gyro off the firmware writes zeros to all three gyro samples in each native report `0x30` and keeps acceleration, controls and the motion descriptor. The gyro capability declaration is not removed, so a host may still list gyro support. Xbox 360, Android and DirectInput have no native gyro. For these, gyro on enables the private USB read described under [Independent read](#independent-read). That read needs a compatible helper and is not visible in game controller testers.
 
 Factory choices in every mode give the **exact original firmware** of the chosen version, V1.18 or V1.19, byte for byte and without compiling. Any other choice builds a custom image on that version, numbered 1.18.1–1.18.99 or 1.19.1–1.19.99. The number is the installed custom build of the same series plus one, otherwise 1, so the loader never declines it as identical. It stops at 99 without wrapping. `--output` uses 1 because no controller is read. All hook sites are byte-identical in stock V1.18 and V1.19. The routines go into blank padding at 0x43e40 (V1.18) or 0x44040 (V1.19). The fixed gyro and all-Switch builds stay available through `loader.py`.
 
-Before saving or flashing a custom image, `firmware.py` decodes it again and checks every CRC, the product ID and the version series. Decoded code may differ from stock only in the profile hooks and in that padding (V1.18 0x43e40–0x44000, V1.19 0x44040–0x44200). Resources must be identical. In the settings area only the installed version and its balancing byte may change. The complete image must also equal a fresh numbered rebuild from the stock container and the checked code. An image with valid CRCs that fails any of these checks is refused. The checks do not show that a custom image boots or behaves correctly. One custom mapping, Switch Pro in all four modes, has run on hardware (see [hardware observations](#hardware-observations)). The others have passed offline tests only.
+Before saving or flashing a custom image, `firmware.py` decodes it again and checks every CRC, the product ID and the version series. Decoded code may differ from stock only in the profile hooks, in that padding (V1.18 0x43e40–0x44000, V1.19 0x44040–0x44200) and in the two Switch Pro name spots (USB string descriptor 30 bytes at 0x10660; Bluetooth name 15 bytes at 0x40330 on V1.18, 0x40530 on V1.19). Resources must be identical. In the settings area only the installed version and its balancing byte may change. The complete image must also equal a fresh numbered rebuild from the stock container and the checked code. An image with valid CRCs that fails any of these checks is refused. The checks do not show that a custom image boots or behaves correctly. One custom mapping, Switch Pro in all four modes, has run on hardware (see [hardware observations](#hardware-observations)). The others have passed offline tests only.
 
 The updater must be GuliKit's `.exe` or downloaded `.zip`. Both the updater EXE and the FOT image inside it are pinned by SHA-256 to the stock V1.18 or V1.19 image listed under [Reproduce](#reproduce). Sparse overlays, raw FOT files, unknown sources and modified or corrupted images are refused before any device access. A newer GuliKit release must be analyzed and verified before its fingerprint is added. The lower-level reader in `cpu1.py` still recognizes any container with a FOT tag and valid checksums. That does not make it eligible for flashing. The program refuses a different product ID. **Enter starts flashing as soon as the controller is found, with no second confirmation.** Sudo failure, invalid images, disconnection and loader errors stop the operation and show in the log. For access, the program holds the loader node with an `O_PATH` descriptor, checks that it is still the same SCSI generic device and lets sudo `chown` that held node through `/proc`, so a node replaced in between is never changed. Device access lasts until that USB node is removed. The same open device handle is used for the version read and write.
 

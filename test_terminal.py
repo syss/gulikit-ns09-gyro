@@ -10,7 +10,7 @@ import termios
 import time
 
 import firmware
-from cpu1 import FACTORY
+from cpu1 import FACTORY, NAME
 
 # Child: firmware.main with two fake updaters; flash() only reports what it was given.
 CHILD = r'''
@@ -24,13 +24,13 @@ def image(v):
     out[0x80:0x84] = v.to_bytes(4, "little")
     return bytes(out)
 
-def flash(source, choices, output=None, wait=None):
+def flash(source, choices, output=None, wait=None, name="Pro Controller"):
     if "--wait" in sys.argv:
         for _ in range(40):
             wait("No loader found: test")
         raise AssertionError("q did not cancel")
     print("not shown outside the TUI")
-    return "RESULT " + repr((source[0x80], sorted(choices.items()), output))
+    return "RESULT " + repr((source[0x80], sorted(choices.items()), output, name))
 
 found = [(Path("NS09_V1.18.zip"), image(118)), (Path("GuliKit_KingKong2_NS08_NS09_V1.19.zip"), image(119))]
 args = [a for a in sys.argv[1:] if a != "--wait"]
@@ -77,8 +77,8 @@ def run(steps, args=(), rows=24, cols=80):
         os.close(slave)
 
 
-def result(version, choices, output=None):
-    return ("RESULT " + repr((version, sorted(choices.items()), output))).encode()
+def result(version, choices, output=None, name=NAME):
+    return ("RESULT " + repr((version, sorted(choices.items()), output, name))).encode()
 
 
 done = (b"Press any key", b"x")
@@ -103,13 +103,26 @@ assert status == 0 and result(119, {**FACTORY, "Switch": ("Switch", False)}) in 
 status, out = run([(b"Enter flash", DOWN + b"g" + b"rrr\r"), done])
 assert status == 0 and result(119, FACTORY) in out, out[-400:]
 assert b"r factory/back" in out
-status, out = run([(b"Enter flash", UP + RIGHT + b"\r"), done])
+status, out = run([(b"Enter flash", UP + UP + RIGHT + b"\r"), done])
 assert status == 0 and result(119, {**FACTORY, "D": ("Switch", True)}) in out
 status, out = run([(b"Enter flash", DOWN + RIGHT + b"\r"), done])
 assert status == 0 and result(119, {**FACTORY, "Switch": ("X", False)}) in out
 print("PASS r restores factory, a second r brings the choices back, Up and Right wrap around, Switch Pro turns gyro on, other types off")
 
-for keys in (b"q", b"\x1b"):
+status, out = run([(b"Enter flash", UP + RIGHT + b"\r"), done])
+assert status == 0 and result(119, FACTORY, name="KingKong 2 Pro") in out
+assert b"a Switch may expect Pro Controller" in out and b"type the name" in out
+status, out = run([(b"Enter flash", UP + b"Kq2gr\r"), done])
+assert status == 0 and result(119, FACTORY, name="Kq2gr") in out, out[-400:]
+status, out = run([(b"Enter flash", UP + b"\x7f" * 14 + b"\r"), (b"1-14 characters", b"Z\r"), done])
+assert status == 0 and result(119, FACTORY, name="Z") in out, out[-400:]
+status, out = run([(b"Enter flash", UP + RIGHT + DOWN + b"r" + b"r\r"), done])
+assert status == 0 and result(119, FACTORY, name="KingKong 2 Pro") in out, out[-400:]
+status, out = run([(b"Enter flash", UP + RIGHT + DOWN + b"r\r"), done])
+assert status == 0 and result(119, FACTORY) in out, out[-400:]
+print("PASS Name row: suggestion and warning, typing replaces it, q types, empty name blocks Enter, r resets and restores it")
+
+for keys in (b"q", b"\x1b", UP + b"\x1b"):
     status, out = run([(b"Enter flash", keys)])
     assert status != 0 and b"RESULT" not in out
 status, out = run([(b"Enlarge", b"\rq")], rows=24, cols=79)
