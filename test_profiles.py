@@ -12,9 +12,9 @@ from loader import version
 from verify import Machine, MODES, check_update
 
 
-def cli(updater, choices, extra=(), answer="y"):
+def cli(updater, choices, extra=()):
     with (patch.object(firmware, "choose_profile", side_effect=choices),
-          patch("builtins.input", return_value=answer),  # only V1.18 asks: factory only, continue?
+          patch("builtins.input", side_effect=AssertionError("unexpected question")),
           contextlib.redirect_stdout(io.StringIO())):
         firmware.main([updater, *extra])
 
@@ -25,17 +25,7 @@ for updater in sys.argv[1:]:
         assert cpu1.profiles(fot, cpu1.FACTORY, None) == fot
         with tempfile.TemporaryDirectory() as folder, patch.object(firmware, "find", side_effect=AssertionError("device access")):
             out = Path(folder, "stock.fot")
-            # V1.18 gives factory firmware only, so its menus must not appear.
-            factory = list(cpu1.FACTORY.values()) if fot[0x80] == 119 else AssertionError("V1.18 menu shown")
-            if fot[0x80] != 119:
-                try:
-                    cli(updater, factory, ["--output", str(out)], answer="n")
-                except SystemExit:
-                    pass
-                else:
-                    raise AssertionError("V1.18 used without a yes")
-                assert not out.exists()
-            cli(updater, factory, ["--output", str(out)])
+            cli(updater, list(cpu1.FACTORY.values()), ["--output", str(out)])
             assert out.read_bytes() == fot
             try:
                 cli(updater, list(cpu1.FACTORY.values()), ["--output", str(out)])
@@ -44,20 +34,14 @@ for updater in sys.argv[1:]:
             else:
                 raise AssertionError("existing file overwritten")
     print("PASS factory CLI and builder byte identity", updater, version(fot[0x70:0x84]))
-    if fot[0x80] != 119:
-        try:
-            cpu1.profiles(fot, {s: ("X", True) for s in cpu1.FACTORY}, 3)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("unsupported custom base accepted")
-        continue
     stock, resources = cpu1.check(fot)
+    series = f"{fot[0x80] // 100}.{fot[0x80] % 100}"  # 1.18 or 1.19
     for protocol in cpu1.FACTORY:
         choices = {slot: (protocol, True) for slot in cpu1.FACTORY}
         image = cpu1.profiles(fot, choices, 3)
         code, res = cpu1.check(image)
-        assert resources == res and version(image[0x70:0x84]) == "1.19.3"
+        assert resources == res and version(image[0x70:0x84]) == series + ".3"
+        firmware.validate_image(fot, image)
         for slot in cpu1.FACTORY:
             trial, reference, physical = Machine(code), Machine(stock), Machine(stock)
             trial.select(slot, protocol)
@@ -77,6 +61,7 @@ for updater in sys.argv[1:]:
         print("PASS all physical slots mapped to", protocol, "controls, descriptors, radio, pairing offsets and gyro")
     mixed = {"Switch": ("A", True), "X": ("Switch", True), "A": ("D", False), "D": ("X", True)}
     image = cpu1.profiles(fot, mixed, 4)
+    firmware.validate_image(fot, image)
     code, _ = cpu1.check(image)
     trial = Machine(code)
     for slot in ("D", "X", "A", "Switch", "D"):
@@ -129,7 +114,14 @@ for updater in sys.argv[1:]:
         target = Path(folder, "custom.fot")
         cli(updater, answers, ["--output", str(target)])
         assert target.read_bytes() == built
-    print("PASS custom CLI save, selection serialization and automatic flash")
+    print("PASS custom CLI save, selection serialization and automatic flash", series)
+    other = 11905 if fot[0x80] == 118 else 11805  # a custom build of the other version
+    for current, revision in ((fot[0x80], 1), (fot[0x80] * 100 + 3, 4), (fot[0x80] * 100 + 98, 99), (other, 1)):
+        installed = fot[0x70:0x80] + current.to_bytes(4, "little")
+        with (patch.object(firmware, "profiles", return_value=fot) as build, contextlib.redirect_stdout(io.StringIO())):
+            firmware.select_profiles(fot, installed, expected)
+            build.assert_called_once_with(fot, expected, revision)
+    print("PASS next revision follows the installed", series, "build, other series start at 1")
 with tempfile.TemporaryDirectory() as folder:
     for updater in sys.argv[1:]:
         Path(folder, Path(updater).name).write_bytes(Path(updater).read_bytes())

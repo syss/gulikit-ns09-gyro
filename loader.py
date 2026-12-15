@@ -20,7 +20,7 @@ import time
 from hashlib import sha256
 from pathlib import Path
 
-from cpu1 import BLOCK, REVISIONS, check, container, encode, patch, switch_pro
+from cpu1 import BLOCK, check, container, encode, patch, switch_pro
 
 # CDBs exactly as GuliKit's updater sent them. Bytes 6-9 are leftover stack bytes there
 # (drive letter, stack cookie); the loader reads only the opcode.
@@ -85,8 +85,8 @@ def find():
 
 def version(reply):
     v = int.from_bytes(reply[16:18], "little")
-    if v in REVISIONS:
-        return f"1.19.{v % 100}"
+    if v > 9999:  # custom build: 11801 -> 1.18.1
+        return f"{v // 10000}.{v // 100 % 100}.{v % 100}"
     return f"{v // 100}.{v % 100:02d}"
 
 
@@ -115,7 +115,7 @@ def write(image, fd=None):
         except OSError as e:
             if n == len(steps) - 2 and e.errno == errno.ENODEV:
                 # The loader restarts the controller inside the last block, before its SCSI status.
-                return print("\nPad restarted after the last block, as it does with GuliKit's updater.")
+                return print("\nController restarted after the last block, as it does with GuliKit's updater.")
             if cdb != F2:
                 raise
             # GuliKit's updater ignores a failed status read here (it stalled in the capture).
@@ -131,7 +131,7 @@ def write(image, fd=None):
         reply = scsi(fd, F2, tries=1)
         print(f"\nFinal status {reply.hex() or 'empty'}")
     except OSError as e:  # the loader restarts the controller right after the last block
-        print(f"\nPad left upgrade mode after the last block ({e}), as with GuliKit's updater.")
+        print(f"\nController left upgrade mode after the last block ({e}), as with GuliKit's updater.")
 
 
 def main(argv):

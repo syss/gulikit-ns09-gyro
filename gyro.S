@@ -13,7 +13,11 @@
 .org 0x7474
     /* This selector runs from the RAM copy. Enter the flash routine absolutely. */
     lui t0, 0x10044
-    jr 0x40(t0)
+#ifdef V119
+    jr 0x40(t0)                /* 0x10044040 */
+#else
+    jr -0x1c0(t0)              /* 0x10043e40 */
+#endif
 .org 0x7496
 selection_done:
 #else

@@ -20,7 +20,7 @@ import zlib
 from hashlib import sha256
 from pathlib import Path
 
-from cpu1 import FACTORY, REVISIONS, check, container, numbered, profiles
+from cpu1 import BLOCK, FACTORY, PROFILE_BASES, check, container, numbered, profiles, series
 from loader import F1, find, scsi, version, write
 
 # The four slots of GuliKit's firmware, for reference.
@@ -82,14 +82,16 @@ def validate_image(source, image):
         raise ValueError("Unverified firmware source")
     if image == source:
         return
-    if source[0x80:0x84] != (119).to_bytes(4, "little") or len(code) != len(original):
-        raise ValueError("Custom firmware requires the verified V1.19 source")
-    if int.from_bytes(image[0x80:0x84], "little") not in REVISIONS or new_resources != resources:
+    base, routines = PROFILE_BASES.get(sha256(original).hexdigest(), (None, None))
+    if base is None or len(code) != len(original):
+        raise ValueError("Custom firmware requires a verified V1.18 or V1.19 source")
+    current = int.from_bytes(image[0x80:0x84], "little")
+    if current not in series(base) or new_resources != resources:
         raise ValueError("Invalid custom version or changed resources")
     expected = bytearray(original)
     ranges = [(0x7474, 0x747c), (0xfa50, 0xfa54), (0x15b04, 0x15b06),
               (0x15b10, 0x15b14), (0x15b48, 0x15b4c), (0x15b76, 0x15b7a),
-              (0x15b94, 0x15b98), (0x16bdc, 0x16be2), (0x44040, 0x44200)]
+              (0x15b94, 0x15b98), (0x16bdc, 0x16be2), (routines, len(code) - BLOCK)]
     for start, end in ranges:
         expected[start:end] = code[start:end]
     if bytes(expected) != code:
@@ -99,7 +101,7 @@ def validate_image(source, image):
     settings[0xff] = image[0x584ff]
     if image[0x70:0x80] != source[0x70:0x80] or image[0x58400:] != settings:
         raise ValueError("Generated firmware changes the product ID or unrelated settings")
-    revision = int.from_bytes(image[0x80:0x84], "little") - 11900
+    revision = current - base * 100
     if image != numbered(source, code, revision):
         raise ValueError("Generated firmware contains unexpected container changes")
 
@@ -157,13 +159,7 @@ def choose_profile(slot, default):
 
 
 def choose_all(image):
-    """Menus for all four slots. A V1.18 updater offers factory firmware only."""
-    if image[0x80:0x84] != (119).to_bytes(4, "little"):
-        print("This updater is V1.18 and gives factory firmware only. "
-              "Profiles need the V1.19 updater in updaters/.")
-        if input("Use factory V1.18? [y/N]: ").strip().lower() != "y":
-            raise SystemExit("Cancelled.")
-        return dict(FACTORY)
+    """Menus for all four slots."""
     print("Choose a protocol and gyro on/off for each slot using Up/Down and Enter.")
     print("Private USB gyro on other protocols requires a helper. Standard testers may not show it.")
     return {slot: choose_profile(slot, FACTORY[slot]) for slot in FACTORY}
@@ -175,11 +171,12 @@ def select_profiles(image, installed=None, choices=None):
     if choices == FACTORY:
         print("Factory selection. Original firmware bytes and version preserved.")
         return profiles(image, choices, None)
+    base = int.from_bytes(image[0x80:0x84], "little")
     current = int.from_bytes(installed[16:18], "little") if installed else 0
-    revision = current - 11900 + 1 if current in REVISIONS else 1
+    revision = current - base * 100 + 1 if current in series(base) else 1
     if revision > 99:
         raise ValueError("Custom revision 99 is installed. No further revision is available in this series")
-    print(f"Custom build version 1.19.{revision}")
+    print(f"Custom build version {base // 100}.{base % 100}.{revision}")
     image = profiles(image, choices, revision)
     for slot, (protocol, motion) in choices.items():
         kind = ("native gyro on" if motion else "native gyro off") if protocol == "Switch" else ("private USB gyro" if motion else "private gyro off")

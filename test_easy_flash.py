@@ -64,7 +64,7 @@ print("PASS (simulated) all four menus come before the controller is needed")
 print("PASS (simulated) no-argument factory selection flashes automatically, info reads only, "
       "invalid devices refused before any write, descriptor closed on every path")
 
-for current, expected in ((119, 1), (11901, 2), (11998, 99)):
+for current, expected in ((119, 1), (118, 1), (11805, 1), (11901, 2), (11998, 99)):
     installed = stock[0x70:0x80] + current.to_bytes(4, "little")
     choices = dict(FACTORY)
     choices["X"] = ("X", True)

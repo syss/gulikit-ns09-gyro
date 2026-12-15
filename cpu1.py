@@ -8,12 +8,23 @@ from hashlib import sha256
 from pathlib import Path
 from struct import pack_into, unpack_from
 
+CODE118 = "b0ffbbf693f380370172ea34edc4e04d0ddbe869c2ff4e75019d3be05bd0cfaa"
 CODE119 = "5674e2180b6dcf5b5161e77f8ab3e7e9e50d93e136fbe9ead4e4466602e48b91"
-PROFILE_SOURCE = "84c014afc2bc2f6b23396864d88659753d44658d923f88daa0ce1920e3d18a46"
+# Stock code SHA-256 -> version and the blank padding that takes the profile routines.
+# Every hook site is byte-identical in both versions.
+PROFILE_BASES = {CODE118: (118, 0x43e40), CODE119: (119, 0x44040)}
+PROFILE_SOURCE = "cb0df98af1b3a6f2f16571869d6769fedb17e7be37be6f7cd3178dcf590a73b7"
 REVISIONS = range(11901, 12000)  # 1.19.1 through 1.19.99
+
+
+def series(base):
+    """Custom versions built on one stock version: 118 -> 1.18.1 through 1.18.99."""
+    return range(base * 100 + 1, base * 100 + 100)
+
+
 # Stock XCOD SHA-256 -> overlay, routine offset, verified overlay SHA-256.
 OVERLAYS = {
-    "b0ffbbf693f380370172ea34edc4e04d0ddbe869c2ff4e75019d3be05bd0cfaa":
+    CODE118:
         ("gyro.bin", 0x43e40, "d4e1c1e615a8d84f6973c231b933be8674094d3cd22bfeee773adf8befd5bd3d"),
     CODE119: ("gyro119.bin", 0x44040, "c2335ffc82b12456d8bc332391af3c90398179c3b44071ad7292dbf3c0cad7bb"),
 }
@@ -152,13 +163,14 @@ def profiles(fot, choices, revision):
     if choices == FACTORY:
         return fot
     code, _ = check(fot)
-    if sha256(code).hexdigest() != CODE119:
-        raise ValueError("Custom profiles require stock CPU1 V1.19")
-    if type(revision) is not int or 11900 + revision not in REVISIONS:
+    if sha256(code).hexdigest() not in PROFILE_BASES:
+        raise ValueError("Custom profiles require stock CPU1 V1.18 or V1.19")
+    base, routines = PROFILE_BASES[sha256(code).hexdigest()]
+    if type(revision) is not int or not 1 <= revision <= 99:
         raise ValueError("Revision must be 1 through 99")
     identities = {"Switch": (89, 6), "X": (91, 1), "A": (90, 1), "D": (92, 2)}
     selectors = {"Switch": 6, "X": 3, "A": 1, "D": 2}
-    definitions = ["-DV119", "-DCUSTOM"]
+    definitions = (["-DV119"] if base == 119 else []) + ["-DCUSTOM"]
     mask = 0
     native_mask = 0
     for slot, (protocol, motion) in choices.items():
@@ -183,20 +195,20 @@ def profiles(fot, choices, revision):
     if result.returncode:
         raise ValueError(f"Profile compiler failed: {result.stderr.decode(errors='replace')}")
     overlay = result.stdout
-    if not 0x44040 < len(overlay) <= len(code) - BLOCK or any(code[0x44040:]):
+    if not routines < len(overlay) <= len(code) - BLOCK or any(code[routines:]):
         raise ValueError("Custom routines exceed the verified padding")
     patched = bytearray(code)
     patched[0x7474:0x747c] = overlay[0x7474:0x747c]
     patched[0x15b04:0x15b06] = overlay[0x15b04:0x15b06]
     patched[0x16bdc:0x16be2] = overlay[0x16bdc:0x16be2]
-    for at, end in [(n, n + 4) for n in (0xfa50, 0x15b10, 0x15b48, 0x15b76, 0x15b94)] + [(0x44040, len(overlay))]:
+    for at, end in [(n, n + 4) for n in (0xfa50, 0x15b10, 0x15b48, 0x15b76, 0x15b94)] + [(routines, len(overlay))]:
         patched[at:end] = overlay[at:end]
     return numbered(fot, patched, revision)
 
 
 def numbered(fot, code, revision):
     # F1 reads the installed settings copy. Its block CRC drives the no-update decision.
-    version = 11900 + revision
+    version = int.from_bytes(fot[0x80:0x84], "little") * 100 + revision
     out = bytearray(fot)
     for at in (0x80, 0x584e4):
         pack_into("<I", out, at, version)
