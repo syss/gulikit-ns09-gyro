@@ -34,7 +34,14 @@ OVERLAYS = {
 }
 BLOCK = 512
 FACTORY = {"Switch": ("Switch", True), "X": ("X", False), "A": ("A", False), "D": ("D", False)}
-NAME = "Pro Controller"  # the Switch Pro type's USB product string and Bluetooth name
+# Each type's stock names: USB product string and Bluetooth name. A new name replaces both, in place.
+TYPE_NAMES = {"Switch": ("Pro Controller", "Pro Controller"), "X": ("Controller", "GuliKit Controller XW"),
+              "A": ("GuliKit Controller A", "Xbox Wireless Controller"), "D": ("GuliKit Controller D", "GuliKit Controller DW")}
+STOCK_NAMES = {kind: usb for kind, (usb, _) in TYPE_NAMES.items()}  # the names the screen shows: as seen over USB
+# Bluetooth name table: one NUL-terminated name per fixed slot (offset, size), last byte always NUL.
+NAME_TABLE = (b"Pro Controller\0\0GuliKit Controller DW\0\0\0Xbox Wireless Controller\0\0\0\0"
+              b"GuliKit Controller XW\0\0\0")
+NAME_SLOTS = {"Switch": (0, 16), "D": (16, 24), "A": (40, 28), "X": (68, 24)}
 
 
 def mask(data, seed):
@@ -157,15 +164,16 @@ def switch_pro(fot, revision):
     return numbered(fot, patched, revision)
 
 
-def profiles(fot, choices, revision, name=NAME):
-    """Map each physical slot to a protocol and optional private motion read; name the Switch Pro type."""
+def profiles(fot, choices, revision, names=None):
+    """Map each physical slot to a protocol and optional private motion read; rename types."""
     if set(choices) != set(FACTORY):
         raise ValueError("Select all four physical profiles")
     for protocol, motion in choices.values():
         if protocol not in FACTORY or type(motion) is not bool:
             raise ValueError("Invalid protocol or motion choice")
     check(fot)
-    if choices == FACTORY and name == NAME:
+    changed = renamed(names)
+    if choices == FACTORY and not changed:
         return fot
     code, _ = check(fot)
     if sha256(code).hexdigest() not in PROFILE_BASES:
@@ -174,32 +182,53 @@ def profiles(fot, choices, revision, name=NAME):
     if type(revision) is not int or not 1 <= revision <= 99:
         raise ValueError("Revision must be 1 through 99")
     patched = bytearray(code) if choices == FACTORY else profile_code(code, base, choice_values(choices))
-    if name != NAME:
-        rename(patched, name)
+    rename(patched, changed)
     return numbered(fot, patched, revision)
 
 
-def valid_name(name):
-    """1 to 14 printable ASCII characters, no space at either end: fits both name spots."""
-    return type(name) is str and 1 <= len(name) <= 14 and name == name.strip() and all(" " <= c <= "~" for c in name)
+def name_limit(kind):
+    """Longest name that fits both of a type's slots."""
+    return min(len(TYPE_NAMES[kind][0]), NAME_SLOTS[kind][1] - 1)
+
+
+def valid_name(name, kind):
+    """Printable ASCII, no space at either end, short enough for the type's slots."""
+    return (type(name) is str and 1 <= len(name) <= name_limit(kind) and name == name.strip()
+            and all(" " <= c <= "~" for c in name))
+
+
+def renamed(names):
+    """Only the names that differ from stock; every one checked."""
+    names = dict(names or {})
+    if not set(names) <= set(TYPE_NAMES):
+        raise ValueError("Unknown controller type")
+    for kind, name in names.items():
+        if not valid_name(name, kind):
+            raise ValueError(f"{kind} name: 1 to {name_limit(kind)} letters, digits or symbols, no space at either end")
+    return {kind: name for kind, name in names.items() if name != STOCK_NAMES[kind]}
 
 
 def name_spots(code):
-    """The Switch Pro name in stock code: its USB string descriptor (30 bytes) and Bluetooth name (15 + NUL)."""
-    usb = b"\x1e\x03" + NAME.encode("utf-16-le")
-    bluetooth = NAME.encode() + b"\0\0GuliKit Controller DW\0"  # the name table, one fixed slot per name
-    if code.count(usb) != 1 or code.count(bluetooth) != 1:
-        raise ValueError("Switch Pro name not found")
-    return [(code.find(usb), 30), (code.find(bluetooth), 15)]
+    """Each type's names in stock code: [(USB string descriptor, size), (Bluetooth name, size)]."""
+    if code.count(NAME_TABLE) != 1:
+        raise ValueError("Bluetooth name table not found")
+    table, spots = code.find(NAME_TABLE), {}
+    for kind, (usb_name, _) in TYPE_NAMES.items():
+        usb = bytes([2 + 2 * len(usb_name), 3]) + usb_name.encode("utf-16-le")
+        if code.count(usb) != 1:
+            raise ValueError(f"{kind} USB name not found")
+        at, size = NAME_SLOTS[kind]
+        spots[kind] = [(code.find(usb), len(usb)), (table + at, size - 1)]
+    return spots
 
 
-def rename(code, name):
-    """Write a new Switch Pro name into both spots, in place."""
-    if not valid_name(name):
-        raise ValueError("Name: 1 to 14 letters, digits or symbols, no space at either end")
-    (usb, _), (bluetooth, _) = name_spots(code)
-    code[usb:usb + 30] = bytes([2 + 2 * len(name), 3]) + name.encode("utf-16-le").ljust(28, b"\0")
-    code[bluetooth:bluetooth + 15] = name.encode().ljust(15, b"\0")
+def rename(code, names):
+    """Write new names into stock code, in place: USB string descriptor and Bluetooth name of each type."""
+    spots = name_spots(code)
+    for kind, name in renamed(names).items():
+        (usb, usb_size), (bluetooth, bluetooth_size) = spots[kind]
+        code[usb:usb + usb_size] = bytes([2 + 2 * len(name), 3]) + name.encode("utf-16-le").ljust(usb_size - 2, b"\0")
+        code[bluetooth:bluetooth + bluetooth_size] = name.encode().ljust(bluetooth_size, b"\0")
 
 
 def choice_values(choices):

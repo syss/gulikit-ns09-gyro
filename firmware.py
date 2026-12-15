@@ -6,8 +6,8 @@
   python3 firmware.py --output IMAGE.fot   choose and save, no controller needed
 
 Keys: Up/Down row, Left/Right change, g gyro, r factory (again: back), Enter flash, q quit.
-On the Name row type the Switch Pro name (the first letter replaces a suggestion); Left/Right offers
-suggestions, Escape quits.
+On a name row type that type's USB and Bluetooth name (the first letter replaces a suggestion);
+Left/Right offers suggestions, Escape quits.
 Factory choices reproduce the original image exactly. Sudo is requested when needed.
 """
 import argparse
@@ -23,7 +23,8 @@ import zlib
 from hashlib import sha256
 from pathlib import Path
 
-from cpu1 import BLOCK, FACTORY, NAME, PROFILE_BASES, check, container, name_spots, numbered, profiles, series, valid_name
+from cpu1 import (BLOCK, FACTORY, PROFILE_BASES, STOCK_NAMES, check, container, name_limit, name_spots, numbered,
+                  profiles, renamed, series, valid_name)
 from loader import F1, find, scsi, version, write
 
 # The four slots of GuliKit's firmware, for reference.
@@ -39,8 +40,9 @@ UPDATER_FILES = {
 }
 PROTOCOLS = list(FACTORY)
 NAMES = {"Switch": "Switch Pro", "X": "Xbox 360", "A": "Android", "D": "DirectInput"}
-SUGGESTIONS = [NAME, "KingKong 2 Pro"]  # Switch Pro names offered by Left/Right on the Name row
-NAME_ROW = 5
+# Left/Right on a name row: the stock name and a suggestion
+SUGGESTIONS = {"Switch": "KingKong 2 Pro", "X": "KK2 Xbox", "A": "KK2 Android", "D": "KK2 DInput"}
+NAME_ROWS = 5  # rows 5 to 8: Switch Pro, Xbox 360, Android, DirectInput names
 UPDATERS = Path(__file__).with_name("updaters")  # GuliKit downloads, kept out of git
 STEPS = ("Put the controller into upgrade mode:",
          "  1. Turn the controller off.",
@@ -102,11 +104,11 @@ def validate_image(source, image):
     ranges = [(0x7474, 0x747c), (0xfa50, 0xfa54), (0x15b04, 0x15b06),
               (0x15b10, 0x15b14), (0x15b48, 0x15b4c), (0x15b76, 0x15b7a),
               (0x15b94, 0x15b98), (0x16bdc, 0x16be2), (routines, len(code) - BLOCK)]
-    ranges += [(at, at + size) for at, size in name_spots(original)]
+    ranges += [(at, at + size) for spots in name_spots(original).values() for at, size in spots]
     for start, end in ranges:
         expected[start:end] = code[start:end]
     if bytes(expected) != code:
-        raise ValueError("Generated firmware changes code outside the profile hooks and the name")
+        raise ValueError("Generated firmware changes code outside the profile hooks and the names")
     settings = bytearray(source[0x58400:])
     settings[0xe4:0xe8] = image[0x584e4:0x584e8]
     settings[0xff] = image[0x584ff]
@@ -117,16 +119,16 @@ def validate_image(source, image):
         raise ValueError("Generated firmware contains unexpected container changes")
 
 
-def select_profiles(image, installed, choices, name=NAME):
+def select_profiles(image, installed, choices, names=None):
     """The image for these choices. Custom builds take the revision after the installed one."""
-    if choices == FACTORY and name == NAME:
+    if choices == FACTORY and not renamed(names):
         return profiles(image, choices, None)
     base = int.from_bytes(image[0x80:0x84], "little")
     current = int.from_bytes(installed[16:18], "little") if installed else 0
     revision = current - base * 100 + 1 if current in series(base) else 1
     if revision > 99:
         raise ValueError("Custom revision 99 is installed. No further revision is available in this series")
-    return profiles(image, choices, revision, name)
+    return profiles(image, choices, revision, names)
 
 
 def privileged(command):
@@ -202,9 +204,9 @@ def prepare_device(wait=None):
             wait(str(error))
 
 
-def flash(source, choices, output=None, wait=None, name=NAME):
+def flash(source, choices, output=None, wait=None, names=None):
     """Build and check the choices, then save them or flash them. Progress goes to stdout."""
-    image = select_profiles(source, None, choices, name)
+    image = select_profiles(source, None, choices, names)
     validate_image(source, image)  # build and guard errors show before the controller is needed
     print("Build checked: " + ("factory, original bytes" if image == source else "custom profiles"))
     if output:
@@ -221,7 +223,7 @@ def flash(source, choices, output=None, wait=None, name=NAME):
         print(f"Controller {path}: installed {version(installed)}")
         if installed[:16] != source[0x70:0x80]:
             raise ValueError("The updater's image ID differs from the controller's")
-        image = select_profiles(source, installed, choices, name)
+        image = select_profiles(source, installed, choices, names)
         validate_image(source, image)
         print(f"Flashing {version(image[0x70:0x84])}, sha256 {sha256(image).hexdigest()}")
         try:
@@ -290,12 +292,12 @@ def read_key(screen):
     return key
 
 
-def draw(screen, found, fw, row, choices, name, output, log, running):
+def draw(screen, found, fw, row, choices, names, output, log, running):
     """Firmware, mode and name rows, the expected result, keys, then the log. False if too small."""
     screen.erase()
     height, width = screen.getmaxyx()
-    if height < 20 or width < 80:
-        screen.addnstr(0, 0, "Enlarge the terminal to at least 80 x 20", max(width - 1, 0))
+    if height < 24 or width < 80:
+        screen.addnstr(0, 0, "Enlarge the terminal to at least 80 x 24", max(width - 1, 0))
         screen.refresh()
         return False
 
@@ -305,70 +307,78 @@ def draw(screen, found, fw, row, choices, name, output, log, running):
     path, image = found[fw]
     base = int.from_bytes(image[0x80:0x84], "little")
     put(0, 0, "GuliKit NS09 firmware", curses.A_BOLD)
-    rows = [("Firmware", version(image[0x70:0x84]), path.name, "")]
-    for slot, (protocol, gyro) in choices.items():
+    rows = [(2, "Firmware", version(image[0x70:0x84]), "", path.name)]
+    for index, (slot, (protocol, gyro)) in enumerate(choices.items()):
         state = "factory" if (protocol, gyro) == FACTORY[slot] else "changed"
-        rows.append((f"{slot} mode", NAMES[protocol], f"gyro {'on ' if gyro else 'off'}  {describe(protocol, gyro)}", state))
-    if not valid_name(name):
-        note = "1-14 characters, no space at either end"
-    else:
-        note = "a Switch may expect Pro Controller" if name != NAME else "Switch Pro USB and Bluetooth name"
-    editing = row == NAME_ROW and not running
-    rows.append(("Name", name + ("_" if editing else ""), note, "factory" if name == NAME else "changed"))
-    for index, (label, value, extra, state) in enumerate(rows):
+        rows.append((3 + index, f"{slot} mode", NAMES[protocol], state, f"gyro {'on ' if gyro else 'off'} {describe(protocol, gyro)}"))
+    put(7, 0, "Names, shown over USB and Bluetooth", curses.A_DIM)
+    for index, (kind, name) in enumerate(names.items()):
+        if not valid_name(name, kind):
+            note = f"1-{name_limit(kind)} characters, no edge spaces"
+        elif kind == "Switch" and name != STOCK_NAMES[kind]:
+            note = "a Switch may want Pro Controller"
+        else:
+            note = "" if any(protocol == kind for protocol, _ in choices.values()) else "not used by any mode"
+        editing = row == NAME_ROWS + index and not running
+        state = "factory" if name == STOCK_NAMES[kind] else "changed"
+        rows.append((8 + index, NAMES[kind], name + ("_" if editing else ""), state, note))
+    for index, (y, label, value, state, extra) in enumerate(rows):
         selected = index == row and not running
-        put(2 + index, 0, label)
-        put(2 + index, 12, f"{'<' if selected else ' '} {value:<15} {'>' if selected else ' '}",
+        put(y, 0, label)
+        put(y, 12, f"{'<' if selected else ' '} {value:<21} {'>' if selected else ' '}",
             curses.A_REVERSE if selected else curses.A_NORMAL)
-        put(2 + index, 33, f"{state:<8} {extra}" if index else extra)
-    if choices == FACTORY and name == NAME:
+        put(y, 38, f"{state:<8} {extra}" if index else extra)
+    if choices == FACTORY and not renamed(dict((k, v) for k, v in names.items() if valid_name(v, k))):
         result = f"factory {version(image[0x70:0x84])}, original bytes"
     elif output:
         result = f"custom {base // 100}.{base % 100}.1"
     else:
         result = f"custom {base // 100}.{base % 100}.N, N = installed custom build + 1, else 1"
-    put(9, 0, "Result")
-    put(9, 12, result)
+    put(13, 0, "Result")
+    put(13, 12, result)
     enter = "Enter save" if output else "Enter flash"
-    if editing:
+    if row >= NAME_ROWS and not running:
         keys = f"type the name  Backspace delete  Left/Right suggestion  {enter}  Esc quit"
     else:
         keys = f"Up/Down row  Left/Right change  g gyro  r factory/back  {enter}  q quit"
-    put(10, 0, "q cancels while waiting for the controller" if running else keys, curses.A_DIM)
-    screen.hline(11, 0, curses.ACS_HLINE, width - 1)
-    for y, line in enumerate(log.lines[-(height - 12):], 12):
+    put(14, 0, "q cancels while waiting for the controller" if running else keys, curses.A_DIM)
+    screen.hline(15, 0, curses.ACS_HLINE, width - 1)
+    for y, line in enumerate(log.lines[-(height - 16):], 16):
         put(y, 0, line)
     screen.refresh()
     return True
 
 
 def app(screen, found, output):
-    """One screen: choose firmware and the four modes, then save or flash with the log below."""
+    """One screen: choose firmware, the four modes and the type names, then save or flash with the log below."""
     global SUSPEND
     try:
         curses.curs_set(0)
     except curses.error:
         pass
     screen.keypad(True)
-    fw, row, choices, name, log, before = len(found) - 1, 0, dict(FACTORY), NAME, Log(), None
+    fw, row, choices, names, log, before = len(found) - 1, 0, dict(FACTORY), dict(STOCK_NAMES), Log(), None
     while True:
-        fits = draw(screen, found, fw, row, choices, name, output, log, False)
+        fits = draw(screen, found, fw, row, choices, names, output, log, False)
         key = read_key(screen)
-        if key == 27 or (key == ord("q") and row != NAME_ROW):
+        editing = row >= NAME_ROWS
+        if key == 27 or (key == ord("q") and not editing):
             raise KeyboardInterrupt
         if not fits or key == curses.KEY_RESIZE:
             continue
-        if row == NAME_ROW and 32 <= key <= 126:
-            name = chr(key) if name in SUGGESTIONS else (name + chr(key))[:14]  # typing replaces a suggestion
-        elif row == NAME_ROW and key in (curses.KEY_BACKSPACE, 127, 8):
-            name = name[:-1]
-        elif row == NAME_ROW and key in (curses.KEY_LEFT, curses.KEY_RIGHT):
+        kind = PROTOCOLS[row - NAME_ROWS] if editing else None
+        offered = [STOCK_NAMES[kind], SUGGESTIONS[kind]] if editing else []
+        if editing and 32 <= key <= 126:  # typing replaces a suggestion, then appends
+            names[kind] = chr(key) if names[kind] in offered else (names[kind] + chr(key))[:name_limit(kind)]
+        elif editing and key in (curses.KEY_BACKSPACE, 127, 8):
+            names[kind] = names[kind][:-1]
+        elif editing and key in (curses.KEY_LEFT, curses.KEY_RIGHT):
             step = 1 if key == curses.KEY_RIGHT else -1
-            name = SUGGESTIONS[(SUGGESTIONS.index(name) + step) % len(SUGGESTIONS)] if name in SUGGESTIONS else NAME
+            names[kind] = offered[(offered.index(names[kind]) + step) % 2] if names[kind] in offered else offered[0]
         elif key == curses.KEY_UP:
-            row = (row - 1) % 6
+            row = (row - 1) % (NAME_ROWS + 4)
         elif key == curses.KEY_DOWN:
-            row = (row + 1) % 6
+            row = (row + 1) % (NAME_ROWS + 4)
         elif key in (curses.KEY_LEFT, curses.KEY_RIGHT):
             step = 1 if key == curses.KEY_RIGHT else -1
             if row == 0:
@@ -381,13 +391,13 @@ def app(screen, found, output):
             slot = PROTOCOLS[row - 1]
             choices[slot] = (choices[slot][0], not choices[slot][1])
         elif key in (ord("r"), ord("R")):  # factory, again: the choices before
-            if (choices, name) != (FACTORY, NAME):
-                before, choices, name = (choices, name), dict(FACTORY), NAME
+            if (choices, names) != (FACTORY, STOCK_NAMES):
+                before, choices, names = (choices, names), dict(FACTORY), dict(STOCK_NAMES)
             elif before:
-                (choices, name), before = before, None
-        elif key in (10, 13, curses.KEY_ENTER) and valid_name(name):
+                (choices, names), before = before, None
+        elif key in (10, 13, curses.KEY_ENTER) and all(valid_name(n, k) for k, n in names.items()):
             break
-    log.redraw = lambda: draw(screen, found, fw, row, choices, name, output, log, True)
+    log.redraw = lambda: draw(screen, found, fw, row, choices, names, output, log, True)
     waited = []
 
     def wait(reason):
@@ -420,7 +430,7 @@ def app(screen, found, output):
     SUSPEND, failure = terminal_for_sudo, None
     with contextlib.redirect_stdout(log):
         try:
-            outcome = flash(found[fw][1], choices, output, wait, name)
+            outcome = flash(found[fw][1], choices, output, wait, names)
         except subprocess.CalledProcessError:
             failure = SystemExit("System access command failed. Flashing did not start.")
         except KeyboardInterrupt:
