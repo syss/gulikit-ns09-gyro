@@ -92,10 +92,11 @@ Switch Pro uses the stock Switch Pro descriptors, controls and radio profile, wi
 |---|---|
 | `firmware.py`, custom 1.19.1, Switch Pro with gyro in all four modes | Flashed from Linux on 15 December 2026, works on Android. Over Bluetooth all four modes share one address, see [Hardware observations](#hardware-observations). |
 | `firmware.py`, custom 1.19.2, Switch Pro in Switch, X and A, stock DirectInput in D | Flashed from Linux on 18 December 2026. D pairs with Linux as `GuliKit Controller DW` at its stock address and stays connected. |
+| `firmware.py`, custom 1.19.3, Switch Pro with gyro in all four modes, one Bluetooth address per mode | Flashed from Linux on 18 December 2026. Each mode paired with its own host: Switch with a phone, X with Linux, A with Android, D with a Steam Deck. The owner reported all four working. Linux saw X at its own address. |
 | Stock V1.18 ↔ stock V1.19 | Flashed from Linux in both directions; restarted normally. |
 | Fixed gyro V1.19 (`loader.py`) | Private USB gyro read on Linux in A mode, alongside the normal controls. |
 
-Everything else has been checked offline only: the other type mixes, gyro off, the names, V1.18 custom builds, the per-mode Bluetooth address, and a Nintendo Switch as host. Details under [Hardware observations](#hardware-observations).
+Everything else has been checked offline only: the other type mixes, gyro off, the names, V1.18 custom builds and a Nintendo Switch as host. Details under [Hardware observations](#hardware-observations).
 
 ## Safety checks
 
@@ -322,6 +323,7 @@ In Unicorn, the stock header routine at 0x1ae66 processed all eight combinations
 | `firmware.py` on Linux, 1.19 → custom 1.19.1, Switch Pro with gyro in all four modes (sha256 `b6040331…7559`) | Flashed on 15 December 2026. The owner reported it working on Android. Mode, connection and gyro were not recorded. |
 | Custom 1.19.1 over Bluetooth, 18 December 2026 | Switch, X, A and D all used the factory address (`98:B6:E9:…`). A phone paired in one mode reconnected in the others and dropped them again, and the controller buzzed at each attempt. On Linux, `hid-nintendo` received report `0x30` with motion data for about two seconds after connecting, then no more reports. |
 | Custom 1.19.2 over Bluetooth, 18 December 2026 | Stock D in pairing mode appeared as `GuliKit Controller DW` at its stock address (`98:B6:E8:…`), paired with Linux and stayed connected. |
+| Custom 1.19.3 over Bluetooth, 18 December 2026 | X connected to Linux at `98:B6:EA:…`. The device-info reply (subcommand `0x02`), which `hid-nintendo` logs as `controller MAC`, still carries the factory address in every mode. As on 1.19.1, `hid-nintendo` timed out waiting for input reports. An idle controller sent no reports. While Linux sent an `0x01` output report every 30 ms, the controller answered each with `0x21` and still sent no `0x30`. |
 | Linux, fresh session, stock V1.18 → gyro V1.19 | Restarted in A after 6.4 seconds. Stock `0079:181c` device and configuration descriptors matched. The new USB read returned 120 consecutive samples with advancing counters while `usbhid` stayed attached. |
 
 ### Live gyro and controls, 15 December 2026
