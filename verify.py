@@ -132,6 +132,25 @@ class Machine:
         name = bytes(u.mem_read(u.reg_read(A0), 32)).split(b"\0", 1)[0].decode()
         return (u.mem_read(0x11235, 1)[0], name), reads
 
+    def address(self, factory=bytes.fromhex("98b6e9123456")):
+        """The Bluetooth address the getter at 0x13990 returns, outside factory test mode."""
+        def memcpy(u, address, size, data):  # ROM routine at 0x84044, then its ret
+            u.mem_write(u.reg_read(A0), bytes(u.mem_read(u.reg_read(A1), u.reg_read(A2))))
+
+        u = self.u
+        u.mem_write(0x84044, bytes.fromhex("8280"))  # ret
+        test_mode = bytes(u.mem_read(0x11017, 1))
+        u.mem_write(0x10c5f, factory)
+        u.mem_write(0x11017, b"\0")
+        hook = u.hook_add(UC_HOOK_CODE, memcpy, begin=0x84044, end=0x84044)
+        try:
+            u.reg_write(A0, 0x10b00)
+            self.run(BASE + 0x13990)
+        finally:
+            u.hook_del(hook)
+            u.mem_write(0x11017, test_mode)
+        return bytes(u.mem_read(0x10b00, 6))
+
     def descriptor(self, kind, index=0):
         length = 18 if kind == 1 else 255
         self.u.mem_write(EP0 + 32, pack("<BBHHH", 0x80, 6, kind << 8 | index, 0, length))

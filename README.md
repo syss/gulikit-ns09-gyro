@@ -80,7 +80,7 @@ Waiting for the controller...
 | Android | `0079:181c` | Same private read | Stock |
 | DirectInput | `0079:0122` | Same private read | Stock |
 
-Switch Pro uses the stock Switch Pro descriptors, controls and radio profile, with digital triggers. Each mode keeps its own pairing storage. Switch Pro with gyro off keeps the gyro capability declaration, so a host may still list gyro support. The private read of the other types is not visible in game controller testers.
+Switch Pro uses the stock Switch Pro descriptors, controls and radio profile, with digital triggers. Each mode keeps its own pairing storage and, in custom builds, its own Bluetooth address: Switch keeps the factory address (`98:B6:E9:…`), D uses `E8`, X `EA` and A `EB` as the third byte. Stock picks the address by type, so modes of one type share it, and a host paired with one of them keeps taking over the others. Stock D and X keep their stock addresses; A pairings made with stock firmware have to be made again. Switch Pro with gyro off keeps the gyro capability declaration, so a host may still list gyro support. The private read of the other types is not visible in game controller testers.
 
 **Names.** Each type has its own name, sent as the USB product string and as the Bluetooth name. A mode shows the name of the type it runs as. The new name must fit in the stock one's space: Switch Pro 14, Xbox 360 10, Android 20, DirectInput 20 printable ASCII characters, no leading or trailing space. Drivers that know a controller by its USB ID, such as Linux's `hid-nintendo` and `xpad`, SDL and Steam, keep their own name for it. Linux's generic HID driver shows the manufacturer first: an Android type named `Android` appears as `ZhiXu Android`. A Nintendo Switch console may expect `Pro Controller`, especially over Bluetooth; this is untested. The Switch Pro manufacturer stays `Nintendo Co., Ltd.`.
 
@@ -90,11 +90,12 @@ Switch Pro uses the stock Switch Pro descriptors, controls and radio profile, wi
 
 | Build | Result |
 |---|---|
-| `firmware.py`, custom 1.19.1, Switch Pro with gyro in all four modes | Flashed from Linux on 15 December 2026, works on Android. Mode, connection and gyro were not recorded. |
+| `firmware.py`, custom 1.19.1, Switch Pro with gyro in all four modes | Flashed from Linux on 15 December 2026, works on Android. Over Bluetooth all four modes share one address, see [Hardware observations](#hardware-observations). |
+| `firmware.py`, custom 1.19.2, Switch Pro in Switch, X and A, stock DirectInput in D | Flashed from Linux on 18 December 2026. D pairs with Linux as `GuliKit Controller DW` at its stock address and stays connected. |
 | Stock V1.18 ↔ stock V1.19 | Flashed from Linux in both directions; restarted normally. |
 | Fixed gyro V1.19 (`loader.py`) | Private USB gyro read on Linux in A mode, alongside the normal controls. |
 
-Everything else has been checked offline only: the other type mixes, gyro off, the names, V1.18 custom builds, Bluetooth, and a Nintendo Switch as host. Details under [Hardware observations](#hardware-observations).
+Everything else has been checked offline only: the other type mixes, gyro off, the names, V1.18 custom builds, the per-mode Bluetooth address, and a Nintendo Switch as host. Details under [Hardware observations](#hardware-observations).
 
 ## Safety checks
 
@@ -139,6 +140,7 @@ Read from the V1.19 disassembly, not checked on hardware unless a test above say
 | Switch device info | 0x8672 | Subcommand 0x02 answers firmware 3.48, type Pro Controller. |
 | Switch colours | 0x892c | 12 colour bytes copied into the Switch SPI data: body `323232`, buttons and grips `ffffff`, as on the black Pro Controller. |
 | HOME light | 0x8712 | Subcommand 0x38 stores the 25-byte HOME light pattern. |
+| Bluetooth address | 0x13990 | Copies the factory address from RAM 0x10c5f and sets the low two bits of its third byte by radio identity: Switch keeps them (`E9`), X and A 2 (`EA`), D 0 (`E8`). Factory test mode (RAM 0x11017) keeps the factory address. The updater header gives the range `98:B6:E9:000000`–`FFFFFF`. Custom builds replace the tail at 0x139a8–0x139db with a choice by physical slot. |
 | Host check | 0x2ea4 | Compares a 32-byte name with `Nintendo Switch`, `iPhone` and `iPad` and sets a flag at RAM 0x112f1 (0x00, 0xe0, 0xe0, else 0xc0). What the flag changes was not traced. |
 | Bluetooth names | 0x40530 | Switch `Pro Controller`, X `GuliKit Controller XW`, A `Xbox Wireless Controller`, D `GuliKit Controller DW`. Over Bluetooth the Android type presents itself as an Xbox controller. |
 | Other identity strings | 0x40705–0x40d45 | Bluetooth service records `Xbox Bluetooth Gamepad` with `Microsoft Corporation`, `Wireless Gamepad` and `Wireless Gamepad PnP Server` with `Nintendo`, two `GamePad` records with `ZhiXu Tech.`. USB manufacturer of X, A and D: `ZhiXu`. Serials: Switch `000000000001`, X `1187A89`. |
@@ -318,6 +320,8 @@ In Unicorn, the stock header routine at 0x1ae66 processed all eight combinations
 | Linux, stock V1.19 → gyro V1.19 | Status 1 after the header. No program blocks sent. `info` still reported 1.19. |
 | Linux, fresh session, stock V1.19 → stock V1.18 | Restarted in A after 6.3 seconds. A new Set + A session confirmed 1.18. |
 | `firmware.py` on Linux, 1.19 → custom 1.19.1, Switch Pro with gyro in all four modes (sha256 `b6040331…7559`) | Flashed on 15 December 2026. The owner reported it working on Android. Mode, connection and gyro were not recorded. |
+| Custom 1.19.1 over Bluetooth, 18 December 2026 | Switch, X, A and D all used the factory address (`98:B6:E9:…`). A phone paired in one mode reconnected in the others and dropped them again, and the controller buzzed at each attempt. On Linux, `hid-nintendo` received report `0x30` with motion data for about two seconds after connecting, then no more reports. |
+| Custom 1.19.2 over Bluetooth, 18 December 2026 | Stock D in pairing mode appeared as `GuliKit Controller DW` at its stock address (`98:B6:E8:…`), paired with Linux and stayed connected. |
 | Linux, fresh session, stock V1.18 → gyro V1.19 | Restarted in A after 6.4 seconds. Stock `0079:181c` device and configuration descriptors matched. The new USB read returned 120 consecutive samples with advancing counters while `usbhid` stayed attached. |
 
 ### Live gyro and controls, 15 December 2026

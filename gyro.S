@@ -37,6 +37,30 @@ send_descriptor:
 resume_string:
 
 #ifdef CUSTOM
+/* Bluetooth address getter, after it copied the factory address to a0. Stock picks byte 2 by radio
+   identity, so modes of one type share an address and a host paired with one mode takes the others.
+   Low two bits by physical slot instead, table 0x108d: none yet (0) and Switch (6) keep the factory
+   value, D 0 and X 2 as in stock, A 3 (stock gives A X's address). Factory test mode keeps the factory address. */
+.org 0x139a8
+    lui a5, 0x11
+    lbu a5, 0x17(a5)
+    bnez a5, 1f
+    lui a4, 0x17
+    lbu a4, LATCH(a4)
+    li a5, 0x108d
+    slli a4, a4, 1
+    srl a5, a5, a4
+    andi a5, a5, 3
+    lbu a2, 2(a0)
+    andi a2, a2, -4
+    or a5, a5, a2
+    sb a5, 2(a0)
+1:  lw ra, 4(sp)
+    lw s0, 0(sp)
+    addi sp, sp, 8
+    ret
+.org 0x139dc
+
 .org 0x15b04
     li s2, FLAG_X
 .org 0x15b10

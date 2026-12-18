@@ -101,7 +101,7 @@ def validate_image(source, image):
     if current not in series(base) or new_resources != resources:
         raise ValueError("Invalid custom version or changed resources")
     expected = bytearray(original)
-    ranges = [(0x7474, 0x747c), (0xfa50, 0xfa54), (0x15b04, 0x15b06),
+    ranges = [(0x7474, 0x747c), (0xfa50, 0xfa54), (0x139a8, 0x139dc), (0x15b04, 0x15b06),
               (0x15b10, 0x15b14), (0x15b48, 0x15b4c), (0x15b76, 0x15b7a),
               (0x15b94, 0x15b98), (0x16bdc, 0x16be2), (routines, len(code) - BLOCK)]
     ranges += [(at, at + size) for spots in name_spots(original).values() for at, size in spots]

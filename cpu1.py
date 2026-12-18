@@ -14,10 +14,10 @@ CODE119 = "5674e2180b6dcf5b5161e77f8ab3e7e9e50d93e136fbe9ead4e4466602e48b91"
 # Every hook site is byte-identical in both versions.
 PROFILE_BASES = {CODE118: (118, 0x43e40), CODE119: (119, 0x44040)}
 PROFILE_ROUTINES = {base: routines for base, routines in PROFILE_BASES.values()}
-PROFILE_HOOKS = [(0x7474, 8), (0x15b04, 2), (0x16bdc, 6)] + [
+PROFILE_HOOKS = [(0x7474, 8), (0x139a8, 52), (0x15b04, 2), (0x16bdc, 6)] + [
     (n, 4) for n in (0xfa50, 0x15b10, 0x15b48, 0x15b76, 0x15b94)]
 # profiles.json: gyro.S compiled by build_profiles.py, so custom builds need no compiler.
-PROFILE_TEMPLATE = "73386fb4d7439ff05eea147bb195088d96d3efda955da496792bce8a89901f63"
+PROFILE_TEMPLATE = "e041e05c6ca314c2444849d910a99951fb85618edbf19ed5dd6dd2dcdd127445"
 REVISIONS = range(11901, 12000)  # 1.19.1 through 1.19.99
 
 

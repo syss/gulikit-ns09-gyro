@@ -16,6 +16,11 @@ from loader import version
 from verify import Machine, MODES, check_update
 
 
+# Byte 2 of the example factory address 98:B6:E9:12:34:56 in each physical slot.
+STOCK_ADDRESS = {"Switch": 0xe9, "X": 0xea, "A": 0xea, "D": 0xe8}
+SLOT_ADDRESS = {"Switch": 0xe9, "X": 0xea, "A": 0xeb, "D": 0xe8}
+
+
 def cli(fot, choices, output=None):
     """firmware.flash as the TUI calls it after Enter, without questions."""
     with (patch("builtins.input", side_effect=AssertionError("unexpected question")),
@@ -62,7 +67,12 @@ for updater in sys.argv[1:]:
             for controls in (bytes(11), bytes([255]) * 11):
                 assert trial.report(protocol, controls, (120, -240, 360)) == reference.report(protocol, controls, (120, -240, 360))
                 trial.motion(protocol != "Switch")
-        print("PASS all physical slots mapped to", protocol, "controls, descriptors, radio, pairing offsets and gyro")
+            # Bluetooth address byte 2: stock by radio identity, custom by physical slot.
+            assert physical.address()[2] == STOCK_ADDRESS[slot] and trial.address()[2] == SLOT_ADDRESS[slot]
+            trial.u.mem_write(trial.latch, b"\0")  # no slot latched yet: the factory address
+            assert trial.address() == bytes.fromhex("98b6e9123456")
+        print("PASS all physical slots mapped to", protocol, "controls, descriptors, radio, pairing offsets, gyro"
+              " and a Bluetooth address per slot")
     mixed = {"Switch": ("A", True), "X": ("Switch", True), "A": ("D", False), "D": ("X", True)}
     image = cpu1.profiles(fot, mixed, 4)
     firmware.validate_image(fot, image)
