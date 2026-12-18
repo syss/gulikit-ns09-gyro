@@ -58,7 +58,7 @@ for current, expected in ((119, 1), (118, 1), (11805, 1), (11901, 2), (11998, 99
     choices["X"] = ("X", True)
     with patch.object(firmware, "profiles", return_value=stock) as build:
         firmware.select_profiles(stock, installed, choices)
-        build.assert_called_once_with(stock, choices, expected, None)
+        build.assert_called_once_with(stock, choices, expected, None, (), None)
 with patch.object(firmware, "profiles") as build:
     try:
         firmware.select_profiles(stock, stock[0x70:0x80] + (11999).to_bytes(4, "little"), choices)

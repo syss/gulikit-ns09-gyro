@@ -19,6 +19,13 @@ PROFILE_HOOKS = [(0x7474, 8), (0x15b04, 2), (0x16bdc, 6)] + [
 # profiles.json: gyro.S compiled by build_profiles.py, so custom builds need no compiler.
 PROFILE_TEMPLATE = "73386fb4d7439ff05eea147bb195088d96d3efda955da496792bce8a89901f63"
 REVISIONS = range(11901, 12000)  # 1.19.1 through 1.19.99
+# extras.json: extras.S compiled by build_extras.py. Each extra lists (offset, stock bytes, new bytes).
+EXTRAS_TEMPLATE = "746275f887c96a94610142c7379300036209e08177e633218f2a2cbfcc5d4886"
+EXTRA_NAMES = ("guide", "sticks", "rumble", "battery", "frame")
+# Switch Pro colours copied into SPI 0x6050 (body, buttons, left grip, right grip): startup data
+# copied to RAM 0x1754c (V1.18) or 0x17560 (V1.19).
+COLOUR_DATA = {118: 0x334c, 119: 0x3360}
+STOCK_COLOURS = bytes.fromhex("323232ffffffffffffffffff")
 
 
 def series(base):
@@ -164,8 +171,8 @@ def switch_pro(fot, revision):
     return numbered(fot, patched, revision)
 
 
-def profiles(fot, choices, revision, names=None):
-    """Map each physical slot to a protocol and optional private motion read; rename types."""
+def profiles(fot, choices, revision, names=None, extras=(), colours=None):
+    """Map each physical slot to a protocol and optional private motion read; rename types; add extras."""
     if set(choices) != set(FACTORY):
         raise ValueError("Select all four physical profiles")
     for protocol, motion in choices.values():
@@ -173,7 +180,9 @@ def profiles(fot, choices, revision, names=None):
             raise ValueError("Invalid protocol or motion choice")
     check(fot)
     changed = renamed(names)
-    if choices == FACTORY and not changed:
+    extras = checked_extras(extras)
+    colours = checked_colours(colours)
+    if choices == FACTORY and not changed and not extras and colours == STOCK_COLOURS:
         return fot
     code, _ = check(fot)
     if sha256(code).hexdigest() not in PROFILE_BASES:
@@ -183,7 +192,50 @@ def profiles(fot, choices, revision, names=None):
         raise ValueError("Revision must be 1 through 99")
     patched = bytearray(code) if choices == FACTORY else profile_code(code, base, choice_values(choices))
     rename(patched, changed)
+    add_extras(patched, base, extras)
+    patched[COLOUR_DATA[base]:COLOUR_DATA[base] + 12] = colours
     return numbered(fot, patched, revision)
+
+
+def checked_extras(extras):
+    """The chosen extras in a fixed order. Unknown names are refused."""
+    given = set(extras or ())
+    if not given <= set(EXTRA_NAMES):
+        raise ValueError(f"Unknown extra: {', '.join(sorted(given - set(EXTRA_NAMES)))}")
+    return tuple(name for name in EXTRA_NAMES if name in given)
+
+
+def checked_colours(colours):
+    colours = STOCK_COLOURS if colours is None else bytes(colours)
+    if len(colours) != 12:
+        raise ValueError("Colours are 12 bytes: body, buttons, left grip, right grip")
+    return colours
+
+
+def parse_colours(text):
+    """'BODY,BUTTONS' or 'BODY,BUTTONS,LEFTGRIP,RIGHTGRIP' as RRGGBB hex. Grips default to stock."""
+    parts = [part.strip().lstrip("#") for part in text.split(",")]
+    if len(parts) not in (2, 4) or not all(re.fullmatch(r"[0-9a-fA-F]{6}", part) for part in parts):
+        raise ValueError("Colours: BODY,BUTTONS[,LEFTGRIP,RIGHTGRIP] as six hex digits each, e.g. 1e1e1e,ff3c28")
+    return bytes.fromhex("".join(parts)) + STOCK_COLOURS[len(parts) * 3:]
+
+
+def extras_template(base):
+    data = Path(__file__).with_name("extras.json").read_bytes()
+    if sha256(data).hexdigest() != EXTRAS_TEMPLATE:
+        raise ValueError("Unverified extras.json")
+    return {name: [(at, bytes.fromhex(stock), bytes.fromhex(new)) for at, stock, new in patches]
+            for name, patches in json.loads(data)["versions"][str(base)].items()}
+
+
+def add_extras(code, base, extras):
+    """Copy each chosen extra's hooks and routine over the stock bytes they replace."""
+    template = extras_template(base)
+    for name in checked_extras(extras):
+        for at, stock, new in template[name]:
+            if code[at:at + len(stock)] != stock:
+                raise ValueError(f"{name}: unexpected code at {at:#x}")
+            code[at:at + len(new)] = new
 
 
 def name_limit(kind):

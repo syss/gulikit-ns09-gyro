@@ -200,7 +200,7 @@ for updater in sys.argv[1:]:
         installed = fot[0x70:0x80] + current.to_bytes(4, "little")
         with (patch.object(firmware, "profiles", return_value=fot) as build, contextlib.redirect_stdout(io.StringIO())):
             firmware.select_profiles(fot, installed, expected)
-            build.assert_called_once_with(fot, expected, revision, None)
+            build.assert_called_once_with(fot, expected, revision, None, (), None)
     print("PASS next revision follows the installed", series, "build, other series start at 1")
 with tempfile.TemporaryDirectory() as folder:
     for updater in sys.argv[1:]:

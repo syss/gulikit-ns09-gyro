@@ -24,13 +24,14 @@ def image(v):
     out[0x80:0x84] = v.to_bytes(4, "little")
     return bytes(out)
 
-def flash(source, choices, output=None, wait=None, names=None):
+def flash(source, choices, output=None, wait=None, names=None, extras=(), colours=None):
     if "--wait" in sys.argv:
         for _ in range(40):
             wait("No loader found: test")
         raise AssertionError("q did not cancel")
     print("not shown outside the TUI")
-    return "RESULT " + repr((source[0x80], sorted(choices.items()), output, sorted(names.items())))
+    return "RESULT " + repr((source[0x80], sorted(choices.items()), output, sorted(names.items()), tuple(extras),
+                             colours and colours.hex()))
 
 found = [(Path("NS09_V1.18.zip"), image(118)), (Path("GuliKit_KingKong2_NS08_NS09_V1.19.zip"), image(119))]
 args = [a for a in sys.argv[1:] if a != "--wait"]
@@ -45,7 +46,7 @@ with (patch.object(firmware, "available", return_value=found), patch.object(firm
 UP, DOWN, RIGHT, LEFT = b"\x1b[A", b"\x1bOB", b"\x1bOC", b"\x1b[D"  # both arrow encodings in use
 
 
-def run(steps, args=(), rows=24, cols=80):
+def run(steps, args=(), rows=30, cols=80):
     """steps: (text to wait for, keys to send). Returns exit status and the whole transcript."""
     master, slave = pty.openpty()
     before = termios.tcgetattr(slave)
@@ -77,9 +78,9 @@ def run(steps, args=(), rows=24, cols=80):
         os.close(slave)
 
 
-def result(version, choices, output=None, **names):
+def result(version, choices, output=None, extras=(), colours=None, **names):
     names = sorted({**STOCK_NAMES, **names}.items())
-    return ("RESULT " + repr((version, sorted(choices.items()), output, names))).encode()
+    return ("RESULT " + repr((version, sorted(choices.items()), output, names, tuple(extras), colours))).encode()
 
 
 done = (b"Press any key", b"x")
@@ -114,7 +115,8 @@ SWITCH_NAME = DOWN * 5  # first name row; Up from the Firmware row wraps to the 
 status, out = run([(b"Enter flash", SWITCH_NAME + RIGHT + b"\r"), done])
 assert status == 0 and result(119, FACTORY, Switch="KingKong 2 Pro") in out, out[-400:]
 assert b"a Switch may want Pro Controller" in out and b"type the name" in out
-status, out = run([(b"Enter flash", UP + RIGHT + UP + b"Android" + UP + RIGHT + RIGHT + b"\r"), done])
+D_NAME = UP * 7  # Up from the Firmware row wraps to Colours, then the five extras, then the DirectInput name
+status, out = run([(b"Enter flash", D_NAME + RIGHT + UP + b"Android" + UP + RIGHT + RIGHT + b"\r"), done])
 assert status == 0 and result(119, FACTORY, D="KK2 DInput", A="Android", X="Controller") in out, out[-400:]
 status, out = run([(b"Enter flash", SWITCH_NAME + b"Kq2gr\r"), done])
 assert status == 0 and result(119, FACTORY, Switch="Kq2gr") in out, out[-400:]
@@ -134,11 +136,32 @@ print("PASS name rows: suggestions and Switch warning, typing replaces them, q t
 for keys in (b"q", b"\x1b", UP + b"\x1b"):
     status, out = run([(b"Enter flash", keys)])
     assert status != 0 and b"RESULT" not in out
-status, out = run([(b"Enlarge", b"\rq")], rows=24, cols=79)
+status, out = run([(b"Enlarge", b"\rq")], rows=30, cols=79)
 assert status != 0 and b"RESULT" not in out
-status, out = run([(b"Enlarge", b"\rq")], rows=23, cols=80)
+status, out = run([(b"Enlarge", b"\rq")], rows=29, cols=80)
 assert status != 0 and b"RESULT" not in out
 print("PASS q and Escape quit, a too small terminal ignores Enter")
+
+EXTRA = DOWN * 9  # first extras row: Guide
+status, out = run([(b"Enter flash", EXTRA + RIGHT + DOWN + DOWN + LEFT + DOWN + RIGHT + b"\r"), done])
+assert status == 0 and result(119, FACTORY, extras=("guide", "rumble", "battery")) in out, out[-400:]
+for text in (b"Extras", b"held", b"8-bit", b"proportional", b"5 levels", b"set others with --colours",
+             b"Xbox 360 type, stays while held", b"USB strings 0x48 and 0x49"):
+    assert text in out, text
+status, out = run([(b"Enter flash", EXTRA + RIGHT + RIGHT + DOWN * 4 + RIGHT + b"\r"), done])
+assert status == 0 and result(119, FACTORY, extras=("frame",)) in out and b"raw frame" in out, out[-400:]
+status, out = run([(b"Enter flash", EXTRA + RIGHT + b"r\r"), done])
+assert status == 0 and result(119, FACTORY) in out, out[-400:]
+status, out = run([(b"Enter flash", EXTRA + RIGHT + b"rr\r"), done])
+assert status == 0 and result(119, FACTORY, extras=("guide",)) in out, out[-400:]
+status, out = run([(b"Enter flash", UP + RIGHT + b"\r"), done])  # Colours without --colours stays stock
+assert status == 0 and result(119, FACTORY) in out, out[-400:]
+status, out = run([(b"Enter flash", UP + RIGHT + b"\r"), done], ["--colours", "1e1e1e,ff3c28"])
+assert status == 0 and result(119, FACTORY, colours="1e1e1eff3c28ffffffffffff") in out, out[-400:]
+assert b"1e1e1e ff3c28 ffffff ffffff" in out
+status, out = run([(b"Enter flash", b"\r"), done], ["--colours", "1e1e1e,ff3c28"])
+assert status == 0 and result(119, FACTORY) in out, out[-400:]
+print("PASS extras rows switch extras on and off, r resets them, Colours offers --colours only")
 
 status, out = run([(b"Enter save", b"\r"), done], ["--output", "/nonexistent-dir/out.fot"])
 assert status == 0 and result(119, FACTORY, "/nonexistent-dir/out.fot") in out

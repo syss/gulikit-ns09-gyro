@@ -19,3 +19,9 @@
 !/test_easy_flash.py
 !/test_flash_guard.py
 !/test_terminal.py
+!/extras.S
+!/extras.json
+!/build_extras.py
+!/test_extras.py
+!/colours.py
+!/frame_dump.py
